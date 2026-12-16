@@ -40,7 +40,7 @@ export function useGuitarSampler() {
     playString,
     playChord,
     releaseString: (guitarString: number, when?: number) => guitarEngine.release(guitarString, when),
-    muteString: (guitarString: number, when?: number) => guitarEngine.mute(guitarString, when),
+    muteString: (guitarString: number, when?: number, guitar: 0 | 1 = 0) => guitarEngine.mute(guitarString, when, guitar),
     stopAll: () => guitarEngine.stopAll(),
     currentTime: () => guitarEngine.currentTime,
     getNoteForStringAndFret: getNoteLabel

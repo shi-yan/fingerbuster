@@ -61,7 +61,7 @@ test('crossing a muted string takes time without playing it', () => {
   assert.ok(Math.abs(events[1].when - events[0].when - 0.05) < 1e-9)
 })
 
-test('replucks damp the previous voice and Stop cancels queued notes', () => {
+function mockPlayer() {
   const starts = []
   const sources = []
   const param = () => ({ value: 0, setValueAtTime() {}, linearRampToValueAtTime() {}, setTargetAtTime() {}, cancelScheduledValues() {} })
@@ -82,6 +82,24 @@ test('replucks damp the previous voice and Stop cancels queued notes', () => {
     createBiquadFilter: () => ({ ...node(), Q: param(), frequency: param() }),
     createDelay: () => ({ ...node(), delayTime: param() })
   }
+  return {engine,starts,sources}
+}
+
+test('two guitars can play the same string and mute independently', () => {
+  const {engine,starts,sources}=mockPlayer()
+  engine.pluck(6, 3, {when:11,guitar:0})
+  engine.pluck(6, 0, {when:11,guitar:1})
+  assert.deepEqual(starts, [[11,0.003],[11,0.003]])
+  assert.deepEqual(sources[0].stops, [])
+  engine.mute(6,11.5,1)
+  assert.equal(sources[1].stops.length,1)
+  assert.deepEqual(sources[0].stops, [])
+  engine.pluck(6, 2, {when:12,guitar:0})
+  assert.equal(sources[0].stops.length,1)
+})
+
+test('replucks damp the previous voice and Stop cancels queued notes', () => {
+  const {engine,starts,sources}=mockPlayer()
   engine.pluck(6, 0, { when: 11 })
   engine.pluck(6, 3, { when: 12 })
   assert.deepEqual(starts, [[11, 0.003], [12, 0.003]])

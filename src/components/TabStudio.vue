@@ -1,0 +1,551 @@
+<template>
+  <main class="studio">
+    <header>
+      <svg width="42" height="46" viewBox="0 0 40 44" aria-hidden="true">
+        <path fill="#7ee2bf" d="M3 11C7 2 34 0 37 10S28 40 21 41 0 20 3 11"/>
+        <path stroke="#282039" stroke-width="3" fill="none" stroke-linecap="round" d="M13 14v3m12-3v3m-11 6q6 7 11-1"/>
+      </svg>
+      <div class="grow"><small>TAB STUDIO</small>
+        <input class="title" v-model="title" maxlength="64" aria-label="Tab name" placeholder="Name your tab" @input="dirty=true">
+      </div>
+      <button @click="save" :disabled="!title.trim() || !!invalid">Save</button>
+      <button @click="openLibrary">Load</button>
+      <button @click="openPiece('blank')">＋ New</button>
+    </header>
+    <div class="strip">
+      <button class="play" @click="busy ? stop() : play()" :disabled="recording || !!invalid">{{busy ? '■ Stop' : '▶ Play'}}</button>
+      <button :aria-pressed="loop" @click="loop=!loop" :disabled="recording">↻ Loop</button>
+      <label>♩ {{tempo}} BPM <input aria-label="Tempo" type="range" min="40" max="220" v-model.number="tempo" :disabled="busy" @input="dirty=true"></label>
+      <label>Capo <select aria-label="Capo" :value="capo" :disabled="busy || recording" @change="setCapo">
+        <option v-for="n in 13" :key="n" :value="n-1" :disabled="n-1>maxCapo">{{n===1?'Off':n-1}}</option>
+      </select></label>
+      <span class="grow" role="status">{{error || (sampler.isLoading.value ? 'Loading guitar…' : message || (dirty ? 'Unsaved changes' : ''))}}</span>
+      <button @click="undo" :disabled="!history.length || recording">↶ Undo</button>
+    </div>
+    <section v-for="g in guitars" :key="g" class="track" :class="{backing:g===1}" :aria-label="names[g]">
+      <div class="trackhead">
+        <b>{{g+1}} · {{names[g]}}</b>
+        <button :aria-pressed="muted[g]" :disabled="busy" @click="muted[g]=!muted[g]">{{muted[g]?'Unmute':'Mute'}}</button>
+      </div>
+      <div class="score" :style="{'--steps':steps}">
+        <article v-for="b in visible" :key="b" :class="{chosen:part===g && sel.b===b}">
+          <div v-if="g===1" class="line">
+            <select :aria-label="'Chord for bar '+(firstBar+b)" :value="patterns[b]?.name || ''"
+              :disabled="busy || recording" @change="chooseShape(b,$event.target as HTMLSelectElement)">
+              <option value="" disabled>Chord</option>
+              <option v-for="shape in chords" :key="shape.name" :value="shape.name">{{shape.name}}</option>
+            </select>
+            <input :aria-label="'Pattern for bar '+(firstBar+b)" :value="patterns[b]?.pattern ?? ''"
+              :disabled="busy || recording || !patterns[b]" maxlength="32" placeholder="Picking pattern"
+              @input="changePattern(b,($event.target as HTMLInputElement).value)" />
+            <span v-if="capo && patterns[b]?.name">Sounds as {{sounding(patterns[b]!.name)}}</span>
+            <button v-if="patterns[b]" :disabled="busy || recording" @click="clearPattern(b)">Clear</button>
+          </div>
+          <p v-if="g===1 && patternError(b)" role="alert">{{patternError(b)}}</p>
+          <div class="ruler"><strong>{{firstBar+b}}</strong><span v-for="v in steps" :key="v">{{v%2 ? (v+1)/2 : '+'}}</span></div>
+        <div class="string" v-for="(row,s) in tracks[g][b]" :key="s" :style="{'--weight':(1+s*.24)+'px'}">
+          <strong>{{'eBGDAE'[s]}}</strong>
+          <button v-for="(f,c) in row" :key="c" :data-tab-slot="g*totalSteps+b*steps+c"
+            :class="{hit:active===b*steps+c,selected:g===part && sel.b===b && sel.s===s && sel.c===c,
+              cursor:g===part && recording && sel.b===b && sel.c===c, drop:hoverSlot===g*totalSteps+b*steps+c && hoverString===s}"
+            :aria-label="names[g]+', bar '+(b+firstBar)+', step '+(c+1)+', string '+(s+1)+', '+(rowRest(b,c,g)?'rest':f===null?'empty':'fret '+f)"
+            @click="part=g;select(b,s,c)">
+            <span class="rest" v-if="f===-1">R</span><span v-else-if="f!==null">{{f}}</span><i v-else>+</i>
+          </button>
+        </div>
+        </article>
+      </div>
+    </section>
+    <div class="strip nav">
+      <button aria-label="Previous bars" :disabled="invalid || page===0 || busy || recording" @click="select(page-pageSize,0,0,false)">‹</button>
+      <b>{{firstBar+page}}<template v-if="visible.length>1">–{{firstBar+page+visible.length-1}}</template> / {{firstBar+bars.length-1}}</b>
+      <button aria-label="Next bars" :disabled="invalid || page+pageSize>=bars.length || busy || recording" @click="select(page+pageSize,0,0,false)">›</button>
+      <button @click="addBar" :disabled="invalid || busy || recording">＋ Bar</button>
+      <span class="grow">{{steps===8?'4/4 · Eighth notes':'3/8 · Sixteenth notes'}}</span>
+      <button @click="erase" :disabled="(fret===null && !rowRest(sel.b,sel.c)) || recording">Erase</button>
+      <button @click="play(sel.b)" :disabled="busy || recording">▶ Bar {{sel.b+firstBar}}</button>
+    </div>
+    <section class="deck">
+      <div class="mode">
+        <button :aria-pressed="!recording" @click="finishRecording">✥ Drag</button>
+        <button class="rec" :aria-pressed="recording" @click="toggleRecording">{{recording?'■ Stop recording':'● Record'}}</button>
+        <button @click="rest(1)" :disabled="busy">{{steps===8?'Rest ½ beat':'Rest 1/16'}}</button>
+        <button @click="rest(2)" :disabled="busy">{{steps===8?'Rest 1 beat':'Rest 1/8'}}</button>
+        <b>{{names[part]}} · Bar {{firstBar+sel.b}} · Step {{sel.c+1}}</b>
+        <span>{{advance?'Next step starts a new bar.':recording?'Each click replaces one step.':'Drag a fret to a beat. Click to listen.'}}</span>
+      </div>
+      <p v-if="capo" class="hint">Tab 0 = fret {{capo}} · {{22-capo}} frets available above the capo</p>
+      <TabNeck :capo="capo" :recording="recording" :notes="shownNotes" @pick="pick" @place="place"
+        @hover="(slot,s)=>{hoverSlot=slot;hoverString=s}"/>
+    </section>
+    <dialog ref="library">
+      <div class="mode"><h2 class="grow">Your tabs</h2><button @click="library?.close()">Close</button></div>
+      <p>Saved in this browser</p>
+      <p v-if="!saved.length">No saved tabs yet.</p>
+      <button v-for="item in saved" :key="item.id" @click="openPiece(item)">{{item.title}} · {{item.bars.length}} bars</button>
+      <p>Examples</p>
+      <button @click="openPiece('picking',true)">Duet · Melody over G → Em → C → D</button>
+      <button @click="openPiece('excerpt')">Fingerstyle · 17–26</button>
+      <button @click="openPiece('picking')">G → Em → C → D · 3×</button>
+    </dialog>
+  </main>
+</template>
+<script setup lang="ts">
+import {ref, computed, onUnmounted, watch} from 'vue'
+import {NOTE_NAMES} from '../utils/noteNames'
+import TabNeck from './TabNeck.vue'
+import chords from '../data/chords.json'
+import test from '../data/pickingTest.json'
+import sheet from '../data/imagestg.json'
+import {useGuitarSampler} from '../composables/useGuitarSampler'
+
+type Bar = (number|null)[][]
+type Pattern = {name:string;pattern:string}
+type Patterns = Record<number,Pattern>
+type Piece = {backing?:Bar[];patterns?:Patterns;capo?:number;changes?:Record<number,string>;id:string;title:string;bars:Bar[];tempo:number;kind:'blank'|'picking'|'excerpt'}
+type Position = {b:number;s:number;c:number}
+const sampler=useGuitarSampler()
+const blank=(width:number):Bar=>Array.from({length:6},()=>Array(width).fill(null))
+const guitars=[0,1] as const
+const names=['Melody','Chords'] as const
+const muted=ref([false,false])
+const part=ref<0|1>(0)
+const tracks=ref<[Bar[],Bar[]]>([[blank(8),blank(8)],[blank(8),blank(8)]])
+const bars=computed(()=>tracks.value[part.value])
+const totalSteps=computed(()=>bars.value.length*steps.value)
+const capo=ref(0)
+const patterns=ref<Patterns>({})
+const maxCapo=computed(()=>{
+  let highest=0
+  for(const track of tracks.value)for(const bar of track)for(const row of bar)for(const f of row)highest=Math.max(highest,f??0)
+  return Math.min(12,22-highest)
+})
+function setCapo(event:Event){
+  stop()
+  remember()
+  capo.value=Number((event.target as HTMLSelectElement).value)
+}
+function sounding(name:string){
+  const root=NOTE_NAMES.indexOf(name[0]!)
+  return NOTE_NAMES[(root+capo.value)%12]+name.slice(1)
+}
+function shapeFrets(name:string){
+  const shape=chords.find(ch=>ch.name===name)!
+  return Array.from({length:6},(_,index)=>{
+    const note=shape[`string_${index+1}` as keyof typeof shape]
+    return note && typeof note==='object' && 'play' in note && note.play ? note.fret : null
+  })
+}
+function patternError(b:number){
+  const entry=patterns.value[b]
+  if(!entry)return ''
+  if(entry.pattern.length!==steps.value || /[^1-6-]/.test(entry.pattern))
+    return 'Enter '+steps.value+' strings (1–6) or dashes.'
+  const frets=shapeFrets(entry.name)
+  const muted=Array.from(entry.pattern).find(ch=>ch!=='-' && frets[Number(ch)-1]===null)
+  return muted ? entry.name+' mutes string '+muted+'. Choose another string.' : ''
+}
+const invalid=computed(()=>Object.keys(patterns.value).some(b=>patternError(Number(b))))
+function applyPattern(b:number,entry:Pattern){
+  remember()
+  part.value=1
+  patterns.value[b]=entry
+  select(b,0,0,false)
+  if(patternError(b))return
+  const frets=shapeFrets(entry.name)
+  const bar=blank(steps.value)
+  Array.from(entry.pattern).forEach((digit,c)=>{
+    if(digit==='-')bar[0]![c]=-1
+    else bar[Number(digit)-1]![c]=frets[Number(digit)-1]!
+  })
+  bars.value[b]=bar
+}
+function chooseShape(b:number,input:HTMLSelectElement){
+  const name=input.value
+  if(!patterns.value[b] && tracks.value[1][b]!.some(row=>row.some(f=>f!==null)) &&
+    !confirm('Replace the accompaniment in this bar with a picking pattern?')){
+    input.value=''
+    return
+  }
+  const bass=6-shapeFrets(name).reverse().findIndex(f=>f!==null)
+  const pattern=patterns.value[b]?.pattern ?? (String(bass)+(name==='G'?'4231323':'3231323')).slice(0,steps.value)
+  applyPattern(b,{name,pattern})
+}
+function changePattern(b:number,text:string){
+  applyPattern(b,{name:patterns.value[b]!.name,pattern:text.replace(/\s/g,'')})
+}
+function clearPattern(b:number){
+  remember()
+  delete patterns.value[b]
+  tracks.value[1][b]=blank(steps.value)
+}
+const kind=ref<Piece['kind']>('blank')
+const steps=computed(()=>kind.value==='excerpt'?6:8)
+const firstBar=computed(()=>kind.value==='excerpt'?17:1)
+const sel=ref<Position>({b:0,s:0,c:0})
+// A -1 in the top row is an explicit rest. Empty columns let strings ring.
+function rowRest(b:number,c:number,g=part.value){return tracks.value[g][b]?.[0]?.[c]===-1}
+const history=ref<Array<{capo:number;patterns:Patterns;pos:Position;part:0|1;before:[Bar[],Bar[]];advance:boolean}>>([])
+const advance=ref(false)
+const copyBars=(track:Bar[])=>track.map(bar=>bar.map(row=>row.slice()))
+function remember(){
+  history.value.push({capo:capo.value,patterns:{...patterns.value},pos:sel.value,part:part.value,before:[copyBars(tracks.value[0]),copyBars(tracks.value[1])],advance:advance.value})
+  if(history.value.length>100)history.value.shift()
+  dirty.value=true
+  message.value=''
+}
+const fret=computed(()=>bars.value[sel.value.b]?.[sel.value.s]?.[sel.value.c] ?? null)
+const tempo=ref(75), loop=ref(false), active=ref(-1), busy=ref(false), error=ref('')
+const recording=ref(false),hoverSlot=ref<number|null>(null),hoverString=ref(0)
+const focusSlot=computed(()=>active.value>=0?active.value:sel.value.b*steps.value+sel.value.c)
+const compact=window.matchMedia('(max-width: 700px)')
+const pageSize=ref(compact.matches?1:2)
+function resize(){pageSize.value=compact.matches?1:2}
+compact.addEventListener('change',resize)
+onUnmounted(()=>compact.removeEventListener('change',resize))
+const page=computed(()=>Math.floor(focusSlot.value/(steps.value*pageSize.value))*pageSize.value)
+const visible=computed(()=>Array.from({length:pageSize.value},(_,i)=>page.value+i).filter(b=>b<bars.value.length))
+const shownNotes=computed(()=>bars.value[Math.floor(focusSlot.value/steps.value)]!.map(row=>row[focusSlot.value%steps.value]??null))
+const title=ref('Untitled'),dirty=ref(false),message=ref(''),id=ref('')
+const library=ref<HTMLDialogElement>(),saved=ref<Piece[]>([])
+const key='tab-studio.v1'
+function read():Piece[]{
+  return JSON.parse(localStorage.getItem(key)??'[]')
+}
+function save(){
+  finishRecording()
+  try{
+    const list=read()
+    const current=list.find(p=>p.id===id.value)
+    const name=title.value.trim()
+    const uid=current?.title===name ? current.id : crypto.randomUUID()
+    const item={capo:capo.value,patterns:patterns.value,id:uid,title:name,bars:tracks.value[0],backing:tracks.value[1],tempo:tempo.value,kind:kind.value}
+    localStorage.setItem(key,JSON.stringify([item,...list.filter(p=>p.id!==uid)]))
+    id.value=uid
+    dirty.value=false
+    error.value=''
+    message.value='Saved in this browser'
+  }catch{error.value='Unable to save. Check browser storage.'}
+}
+function openLibrary(){
+  stop()
+  finishRecording()
+  try{saved.value=read();library.value?.showModal()}
+  catch{error.value='Unable to read browser storage.'}
+}
+function openPiece(source:Piece|Piece['kind'],duet=false){
+  if(dirty.value && !confirm('Discard unsaved edits and switch tabs?'))return
+  stop()
+  library.value?.close()
+  finishRecording()
+  history.value=[]
+  kind.value=typeof source==='string'?source:source.kind
+  id.value=''
+  capo.value=typeof source==='string'?0:source.capo??0
+  patterns.value=typeof source==='string'?{}:{...source.patterns}
+  part.value=0
+  muted.value=[false,false]
+  tempo.value=75
+  if(typeof source!=='string'){
+    tracks.value[0]=source.bars
+    title.value=source.title
+    id.value=source.id
+    tempo.value=source.tempo
+  }else if(source==='excerpt'){
+    title.value='Fingerstyle · 17–26'
+    tracks.value[0]=sheet.map(bar=>bar.map(row=>Array.from(row,ch=>ch==='-'?null:Number(ch))))
+  }else if(source==='picking'){
+    title.value='G → Em → C → D · 3×'
+    tracks.value[0]=Array.from({length:3},()=>test).flat().map(({name,pattern},b)=>{
+      patterns.value[b]={name,pattern}
+      const chord=chords.find(c=>c.name===name)!
+      const bar=blank(8)
+      Array.from(pattern,Number).forEach((s,c)=>{
+        const stringKey=`string_${s}` as keyof typeof chord
+        const note=chord[stringKey]
+        if(note && typeof note==='object' && 'fret' in note)bar[s-1]![c]=note.fret
+      })
+      return bar
+    })
+  }else{
+    title.value='Untitled'
+    tracks.value[0]=[blank(8),blank(8)]
+  }
+  // Recover string sequences from older tabs with one chord marker per bar.
+  if(typeof source!=='string' && source.changes && !source.patterns){
+    bars.value.forEach((bar,b)=>{
+      const name=source.changes?.[b*steps.value]
+      if(!name)return
+      const frets=shapeFrets(name)
+      const digits=Array.from({length:steps.value},(_,c)=>{
+        const s=bar.findIndex(row=>row[c]!==null)
+        if(rowRest(b,c))return '-'
+        return s>=0 && bar[s]![c]===frets[s] && bar.filter(row=>row[c]!==null).length===1 ? String(s+1) : ''
+      }).join('')
+      if(digits.length===steps.value)patterns.value[b]={name,pattern:digits}
+    })
+  }
+  // Older drafts stored generated picking bars in the only available staff.
+  const backing=typeof source==='string'?undefined:source.backing
+  tracks.value[1]=backing ?? tracks.value[0].map((bar,b)=>{
+    if(!patterns.value[b])return blank(steps.value)
+    tracks.value[0][b]=blank(steps.value)
+    return bar
+  })
+  if(duet){
+    title.value='Duet · G → Em → C → D'
+    const melody=[[3,5,7,3],[0,3,7,5],[3,0,3,5],[2,5,2,3]]
+    tracks.value[0].forEach((bar,b)=>{
+      melody[b%4]!.forEach((fret,i)=>bar[0]![i*2]=fret)
+    })
+  }
+  sel.value={b:0,s:0,c:0}
+  loop.value=false
+  dirty.value=false
+  error.value=message.value=''
+}
+watch([dirty,title,tempo],()=>{if(dirty.value)message.value=''})
+let generation=0,timer=0
+function stop(){
+  generation++
+  window.clearTimeout(timer)
+  sampler.stopAll()
+  active.value=-1
+  busy.value=false
+}
+async function prepare(playing:boolean){
+  if(playing || busy.value)stop()
+  const request=++generation
+  busy.value=playing
+  error.value=''
+  try{
+    await sampler.ensureReady()
+    return request===generation
+  }catch{
+    if(request===generation){stop();error.value='Audio unavailable. Try again.'}
+    return false
+  }
+}
+async function hear(s:number,f:number){
+  if(await prepare(false))sampler.playString(s+1,f+capo.value,{fingers:true})
+}
+function select(b:number,s:number,c:number,listen=true){
+  advance.value=false
+  if(busy.value)stop()
+  sel.value={b,s,c}
+  if(listen && fret.value!==null && fret.value>=0)hear(s,fret.value)
+}
+function place(slot:number,s:number,f:number){
+  remember()
+  part.value=slot>=totalSteps.value?1:0
+  slot%=totalSteps.value
+  const b=Math.floor(slot/steps.value), c=slot%steps.value
+  const bar=bars.value[b]!
+  if(rowRest(b,c))bar[0]![c]=null
+  if(part.value===1)delete patterns.value[b]
+  bar[s]![c]=f
+  select(b,s,c)
+}
+function erase(){
+  const {b,s,c}=sel.value
+  remember()
+  if(part.value===1)delete patterns.value[b]
+  bars.value[b]![rowRest(b,c)?0:s]![c]=null
+  advance.value=false
+  stop()
+}
+function addBar(){
+  remember()
+  tracks.value.forEach(track=>track.push(blank(steps.value)))
+  select(bars.value.length-1,0,0,false)
+}
+function undo(){
+  const entry=history.value.pop()
+  if(!entry)return
+  stop()
+  patterns.value=entry.patterns
+  part.value=entry.part
+  capo.value=entry.capo
+  tracks.value=entry.before
+  sel.value=entry.pos
+  advance.value=entry.advance
+  dirty.value=true
+  message.value=''
+}
+function finishRecording(){
+  recording.value=false
+  advance.value=false
+}
+function toggleRecording(){
+  if(recording.value)return finishRecording()
+  stop()
+  recording.value=true
+}
+function writeStep(s:number,f:number){
+  if(advance.value){
+    tracks.value.forEach(track=>track.push(blank(steps.value)))
+    sel.value={b:bars.value.length-1,s,c:0}
+    advance.value=false
+  }
+  const {b,c}=sel.value
+  const bar=bars.value[b]!
+  bar.forEach(row=>row[c]=null)
+  if(part.value===1)delete patterns.value[b]
+  bar[s]![c]=f
+  if(c+1<steps.value)sel.value={b,s,c:c+1}
+  else if(b+1<bars.value.length)sel.value={b:b+1,s,c:0}
+  else advance.value=true
+}
+function rest(count:number){
+  stop()
+  remember()
+  for(let i=0;i<count;i++)writeStep(0,-1)
+}
+function pick(s:number,f:number){
+  if(recording.value){
+    remember()
+    writeStep(s,f)
+  }
+  hear(s,f)
+}
+async function play(bar?:number){
+  if(invalid.value || !await prepare(true))return
+  const width=steps.value
+  const first=(bar??0)*width, length=bar===undefined ? bars.value.length*width : width
+  const interval=(kind.value==='excerpt' ? 15 : 30)/tempo.value, start=sampler.currentTime()+.08
+  let next=0
+  let end=loop.value ? Infinity : length
+  function tick(){
+    const now=sampler.currentTime()
+    const elapsed=Math.floor((now-start)/interval)
+    if(loop.value) end=Infinity
+    else if(!Number.isFinite(end)) end=Math.max(1,Math.ceil(next/length))*length
+    if(elapsed>=end){
+      busy.value=false
+      active.value=-1
+      return
+    }
+    active.value=elapsed<0 ? -1 : first+elapsed%length
+    while(start+next*interval<now+.1 && next<end){
+      const slot=first+next%length, when=start+next*interval
+      const b=Math.floor(slot/width), c=slot%width
+      for(const guitar of guitars){
+        if(muted.value[guitar])continue
+        const boundary=guitar===1 ? c===0 && next>0 : kind.value==='excerpt' && slot===48
+        if(rowRest(b,c,guitar) || boundary || (next>0 && next%length===0)){
+          for(let s=1;s<=6;s++)sampler.muteString(s,when,guitar)
+        }
+        tracks.value[guitar][b]!.forEach((row,s)=>{
+          const note=row[c]
+          if(note!=null && note>=0 && when>=now-.05){
+            const velocity=(guitar===0 ? .76 : s>=3 ? .68 : .6)+(c===0 ? .05 : 0)
+            sampler.playString(s+1,note+capo.value,{when,fingers:true,velocity,guitar})
+          }
+        })
+      }
+      next++
+    }
+    timer=window.setTimeout(tick,20)
+  }
+  tick()
+}
+onUnmounted(stop)
+</script>
+<style scoped>
+.studio{background:#fffcf3;color:#29253c;border:1px solid #d5d1cb;border-radius:20px;max-width:1080px;margin:auto;container-type:inline-size}
+header,.mode,.strip{display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:14px 20px}
+header{background:#29253c;color:#fffaf0;border-radius:19px 19px 0 0;}
+small{font-size:11px;letter-spacing:1.5px;color:#94edd0;font-weight:bold}
+h2{font-size:20px;margin:0}
+.grow{flex:1;min-width:160px}
+button,select{font:600 14px system-ui;border:1px solid #aaa4bb;border-radius:12px;padding:9px 13px;background:white;color:#29253c;cursor:pointer}
+button:disabled{opacity:.5}
+header button{background:#413958;color:white;border-color:#746c87}
+header button[aria-pressed=true]{background:#7ee2bf;color:#282039}
+.play{background:#ffcf61;color:#282039;box-shadow:0 3px #bc772e;border:0;min-width:88px}
+input{display:block;accent-color:#ffcf61;width:115px}
+.strip,footer p{color:#635973;font-size:13px}
+.score{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:0 16px 16px}
+article{border:1px solid #e0dbd0;border-radius:14px;padding:8px 8px 13px;background:#fffef9}
+article.current{border-color:#744be3;background:#faf7ff}
+.string,.ruler{display:grid;grid-template-columns:28px repeat(var(--steps),1fr);text-align:center;align-items:center;font:600 13px monospace}
+.ruler{color:#756d87;height:30px}
+.chord{font-weight:700;color:#6542ba;padding:4px 8px}
+.ruler strong{color:#744be3;font-size:15px}
+.string button{position:relative;border:none;border-radius:0;padding:0;background:transparent;height:clamp(28px,4vh,38px)}
+.string button:before{content:'';height:var(--weight);background:#b7b1a8;position:absolute;left:0;right:0;top:50%}
+.string button:nth-of-type(odd){border-left:1px dashed #ded8ca}
+.string span,.string i{position:relative;display:inline-grid;place-items:center;background:#ffcf61;width:24px;height:24px;border-radius:45% 55% 48% 53%;font:800 14px system-ui;box-shadow:0 2px #453a54}
+.string:nth-child(n+6) span{background:#7ee2bf}
+.string i{opacity:0;background:#eee7ff}
+.string button:hover i,.string button.selected i{opacity:1}
+.string .selected :is(span,i){outline:2px solid #744be3;outline-offset:1px}
+.string .hit{background:#e7deff}
+.string .hit span{transform:translateY(-3px) rotate(-9deg);background:#ff967e}
+:global(body){margin:0;background:#eae7f3;font:14px system-ui;color:#29253c}
+:global(*){box-sizing:border-box}
+.studio{margin:clamp(8px,3vh,40px) auto;max-width:1200px;width:96%;box-shadow:0 12px 40px #392e6014}
+.title{background:transparent;color:#fff;border:none;width:100%;font:bold 21px system-ui;padding:0}
+header .grow{min-width:210px}
+.strip label{display:flex;gap:8px;align-items:center;font-weight:bold}
+.strip input{accent-color:#744be3}
+.strip{padding:12px 18px}
+.strip button[aria-pressed=true],.mode button[aria-pressed=true]{background:#6741cd;color:white}
+.mode button.rec[aria-pressed=true]{background:#bf354b}
+.mode span{font-size:13px;color:#635973}
+.mode{padding:0 0 8px}
+.score{padding-bottom:0}
+.string button.cursor{background:#ffe0de}
+.string button.drop{background:#bcf4dd;outline:2px dashed #167952}
+.string button.drop i{opacity:1}
+.nav{font-size:13px}
+.nav button{padding:6px 11px}
+.deck{background:#f0ebff;border-radius:0 0 19px 19px;padding:14px 18px 8px}
+dialog{border:0;background:#fffcf3;border-radius:18px;color:#29253c;width:min(92%,420px);padding:24px}
+dialog::backdrop{background:#29253c77}
+dialog>button{display:block;width:100%;margin:6px 0;text-align:left}
+dialog h2{margin:0}
+@container(max-width:650px){
+  .score{grid-template-columns:1fr;gap:4px;padding:0 6px}
+  .string button{height:26px}
+  .string span,.string i{width:21px;height:21px}
+  .strip,.deck,header{padding:8px;gap:6px}
+  .strip .grow{min-width:0}
+  .mode{gap:6px}
+  button{padding:7px 9px}
+  .strip input{width:80px}
+}
+.string button span.rest{background:#e7defb;border-radius:6px;font:bold 13px system-ui}
+@media(max-height:650px){
+  .studio{margin:2px auto}
+  header,.strip,.deck{padding:4px 8px}
+  header svg{height:34px}
+  .string button{height:23px}
+  .ruler{height:21px}
+  article{padding:2px 5px 4px}
+  .mode{padding-bottom:0}
+  .mode span,.nav .grow{display:none}
+  .strip button,.mode button,header button{padding:5px 7px}
+  .strip .grow:empty{display:none}
+  .string span,.string i{width:20px;height:20px}
+}
+.hint{font-size:12px;margin:0 0 4px}
+.strip select{padding:4px}
+@media(max-height:650px){.harmony{height:25px}.strip input{width:60px}.strip label{gap:3px}}
+.trackhead,.line{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.trackhead{margin:4px 18px;color:#684521}
+.backing .trackhead{color:#226857}
+.trackhead button,.line button,.line select{font-size:12px;padding:4px 9px}
+.trackhead button[aria-pressed=true]{background:#453a54;color:white}
+.line input{width:154px;max-width:45%;border:1px solid #b9accf;border-radius:8px;font:bold 15px monospace;padding:4px 8px;letter-spacing:.15em}
+.track .string span:not(.rest){background:#ffcf61}
+.backing .string span:not(.rest){background:#7ee2bf}
+.track .string .hit span:not(.rest){background:#ff967e}
+.track .string button{height:24px}
+.track .string span,.track .string i{width:20px;height:20px;font-size:13px}
+.track article{padding:4px 8px 6px}
+.track article.chosen{border-color:#9173d3}
+.track .ruler{height:20px}
+.track p{color:#a52a43;margin:2px}
+.line{font-size:12px}
+</style>

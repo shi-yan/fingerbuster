@@ -38,6 +38,8 @@ interface Voice {
 }
 
 export interface PluckOptions {
+  /** Separate six-string voice banks sharing one clock and sample cache. */
+  guitar?: 0 | 1
   /** 0..1 playing strength (default 0.7) */
   velocity?: number
   /** AudioContext time to play at (default: now) */
@@ -118,9 +120,10 @@ export class GuitarEngine {
     const velocity = clamp(options.velocity ?? 0.7, 0, 1)
 
     const midi = open + fret
-    const repeated = this.repeats.get(string)
+    const voiceKey = string + 6 * (options.guitar ?? 0)
+    const repeated = this.repeats.get(voiceKey)
     const count = repeated?.midi === midi ? repeated.count + 1 : 0
-    this.repeats.set(string, { midi, count })
+    this.repeats.set(voiceKey, { midi, count })
     // Warm uses a medium take for single plucks; timbre is not selected by
     // simply comparing output velocity with the manifest boundaries.
     const takeVelocity = clamp(options.takeVelocity ?? 0.57, 0, 1)
@@ -128,7 +131,7 @@ export class GuitarEngine {
     const sample = this.findSample(midi + alternate, takeVelocity)
 
     // Stop whatever this string was doing at the moment the new note starts
-    const previous = this.voices.get(string)
+    const previous = this.voices.get(voiceKey)
     if (previous) this.releaseVoice(previous, when, clamp(1.5 / frequency(midi), 0.006, 0.02))
 
     const source = ctx.createBufferSource()
@@ -180,11 +183,11 @@ export class GuitarEngine {
     filter.connect(comb).connect(combGain).connect(gain)
 
     const voice: Voice = { source, filter, gain, comb, combGain, fret, startTime: sourceStart, cutoff }
-    source.onended = () => this.disposeVoice(string, voice)
+    source.onended = () => this.disposeVoice(voiceKey, voice)
     source.start(sourceStart, Math.max(0, offset))
     if (options.palmMute) source.stop(when + 0.02 + TAU_PALM_MUTE * 6)
 
-    this.voices.set(string, voice)
+    this.voices.set(voiceKey, voice)
     this.allVoices.add(voice)
   }
 
@@ -230,20 +233,22 @@ export class GuitarEngine {
    * Lets go of a string the way lifting a finger does: fretted notes stop
    * quickly, open strings fade more slowly.
    */
-  release(string: number, when?: number): void {
-    const voice = this.voices.get(string)
+  release(string: number, when?: number, guitar: 0 | 1 = 0): void {
+    const voiceKey = string + 6 * guitar
+    const voice = this.voices.get(voiceKey)
     if (!voice || !this.ctx) return
     const tau = voice.fret === 0 ? TAU_RELEASE_OPEN : TAU_RELEASE_FRETTED
     this.releaseVoice(voice, when ?? this.ctx.currentTime, tau)
-    this.voices.delete(string)
+    this.voices.delete(voiceKey)
   }
 
   /** Mutes a string firmly with the hand. */
-  mute(string: number, when?: number): void {
-    const voice = this.voices.get(string)
+  mute(string: number, when?: number, guitar: 0 | 1 = 0): void {
+    const voiceKey = string + 6 * guitar
+    const voice = this.voices.get(voiceKey)
     if (!voice || !this.ctx) return
     this.releaseVoice(voice, when ?? this.ctx.currentTime, TAU_MUTE)
-    this.voices.delete(string)
+    this.voices.delete(voiceKey)
   }
 
   /** Silences everything, including notes scheduled in the future. */

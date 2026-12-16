@@ -6,6 +6,7 @@ export default defineConfig({
   plugins: [vue()],
   base: '/fingerbuster/',
   build: {
+    rollupOptions: { input: ['index.html', 'tab/index.html'] },
     minify: false, // Disable minification for debugging
     sourcemap: true
   }
