@@ -21,8 +21,9 @@
       <button class="play" @click="busy ? stop() : play()" :disabled="recording || !!invalid">{{busy ? '■ Stop' : '▶ Play'}}</button>
       <button :aria-pressed="loop" @click="loop=!loop" :disabled="recording">↻ Loop</button>
       <label>♩ {{tempo}} BPM <input aria-label="Tempo" type="range" min="40" max="220" v-model.number="tempo" :disabled="busy" @input="dirty=true"></label>
-      <span class="grow" role="status">{{error || (sampler.isLoading.value ? 'Loading guitar…' : message || (dirty ? 'Unsaved changes' : ''))}}</span>
-      <button @click="undo" :disabled="!history.length || recording">↶ Undo</button>
+      <span class="grow" role="status">{{draftError || error || (sampler.isLoading.value ? 'Loading guitar…' : message || (dirty ? 'Draft saved locally' : ''))}}</span>
+      <button @click="resetDraft" :disabled="!dirty && !draftError">Reset</button>
+      <button v-if="!recording" @click="undo" :disabled="!history.length">↶ Undo</button>
     </div>
     <section v-for="g in visibleParts" :key="g" class="track" :class="{backing:g===1}" :aria-label="names[g]">
       <div class="trackhead">
@@ -72,7 +73,8 @@
     </div>
     <section class="deck">
       <div class="mode">
-        <button :aria-pressed="!recording" @click="finishRecording">✥ Drag</button>
+        <button v-if="recording" @click="undo" :disabled="!history.length">↶ Undo</button>
+        <button v-else aria-pressed="true" @click="finishRecording">✥ Drag</button>
         <button class="rec" :aria-pressed="recording" @click="toggleRecording">{{recording?'■ Stop recording':'● Record'}}</button>
         <button @click="rest(1)" :disabled="busy">{{steps===8?'Rest ½ beat':'Rest 1/16'}}</button>
         <button @click="rest(2)" :disabled="busy">{{steps===8?'Rest 1 beat':'Rest 1/8'}}</button>
@@ -227,6 +229,10 @@ const key='tab-studio.v1'
 function read():Piece[]{
   return JSON.parse(localStorage.getItem(key)??'[]')
 }
+function currentPiece():Piece{
+  return {capos:capos.value,patterns:patterns.value,id:id.value,title:title.value,bars:tracks.value[0],
+    backing:tracks.value[1],tempo:tempo.value,kind:kind.value}
+}
 function save(){
   finishRecording()
   try{
@@ -234,7 +240,7 @@ function save(){
     const current=list.find(p=>p.id===id.value)
     const name=title.value.trim()
     const uid=current?.title===name ? current.id : crypto.randomUUID()
-    const item={capos:capos.value,patterns:patterns.value,id:uid,title:name,bars:tracks.value[0],backing:tracks.value[1],tempo:tempo.value,kind:kind.value}
+    const item={...currentPiece(),id:uid,title:name}
     localStorage.setItem(key,JSON.stringify([item,...list.filter(p=>p.id!==uid)]))
     id.value=uid
     dirty.value=false
@@ -249,7 +255,10 @@ function openLibrary(){
   catch{error.value='Unable to read browser storage.'}
 }
 function openPiece(source:Piece|Piece['kind'],duet=false){
-  if(dirty.value && !confirm('Discard unsaved edits and switch tabs?'))return
+  if(dirty.value && !confirm('Discard the current draft and switch tabs?'))return
+  loadPiece(source,duet)
+}
+function loadPiece(source:Piece|Piece['kind'],duet=false){
   stop()
   library.value?.close()
   finishRecording()
@@ -474,6 +483,55 @@ async function play(bar?:number){
   }
   tick()
 }
+const draftKey='tab-studio.draft.v1'
+const draftError=ref('')
+type Draft={piece:Piece;part:0|1;both:boolean;pos:Position;advance:boolean}
+
+function resetDraft(){
+  try{
+    const original=id.value ? read().find(item=>item.id===id.value) : undefined
+    if(!confirm(original ? 'Discard this draft and restore the last saved version?' :
+      'Discard this draft and start with a blank tab? Saved tabs will be kept.'))return
+    loadPiece(original ?? 'blank')
+    clearDraft()
+  }catch{draftError.value='Unable to reset. Check browser storage.'}
+}
+function clearDraft(){
+  try{
+    localStorage.removeItem(draftKey)
+    draftError.value=''
+  }catch{draftError.value='Could not remove the local draft.'}
+}
+function restoreDraft(){
+  try{
+    const raw=localStorage.getItem(draftKey)
+    if(!raw)return
+    const draft:Draft=JSON.parse(raw)
+    const {piece,pos}=draft
+    const width=piece.kind==='excerpt'?6:8
+    if(!piece.bars.length || piece.backing?.length!==piece.bars.length ||
+       ![piece.bars,piece.backing].every(track=>track.every(bar=>bar.length===6 && bar.every(row=>row.length===width))) ||
+       !guitars.includes(draft.part) || !piece.bars[pos.b]?.[pos.s] || pos.c<0 || pos.c>=width)
+      throw new Error('Invalid draft')
+    loadPiece(piece)
+    part.value=draft.part
+    both.value=draft.both
+    sel.value=pos
+    advance.value=draft.advance
+    dirty.value=true
+  }catch{draftError.value='Could not restore the draft. Reset to discard it.'}
+}
+restoreDraft()
+// Vue batches edits so a recorded step and its cursor movement are saved together.
+watch(()=>dirty.value ? {
+  piece:currentPiece(),part:part.value,both:both.value,pos:sel.value,advance:advance.value
+} : null,draft=>{
+  if(!draft)return clearDraft()
+  try{
+    localStorage.setItem(draftKey,JSON.stringify(draft))
+    draftError.value=''
+  }catch{draftError.value='Draft not saved. Check browser storage.'}
+},{deep:true})
 onUnmounted(stop)
 </script>
 <style scoped>
