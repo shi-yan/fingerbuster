@@ -8,6 +8,11 @@
       <div class="grow"><small>TAB STUDIO</small>
         <input class="title" v-model="title" maxlength="64" aria-label="Tab name" placeholder="Name your tab" @input="dirty=true">
       </div>
+      <div class="views" role="group" aria-label="Visible guitar tabs">
+        <button v-for="g in guitars" :key="g" :aria-pressed="!both && part===g"
+          :disabled="recording && part!==g" @click="showPart(g)">{{names[g]}}</button>
+        <button :aria-pressed="both" @click="both=true">Both</button>
+      </div>
       <button @click="save" :disabled="!title.trim() || !!invalid">Save</button>
       <button @click="openLibrary">Load</button>
       <button @click="openPiece('blank')">＋ New</button>
@@ -16,15 +21,15 @@
       <button class="play" @click="busy ? stop() : play()" :disabled="recording || !!invalid">{{busy ? '■ Stop' : '▶ Play'}}</button>
       <button :aria-pressed="loop" @click="loop=!loop" :disabled="recording">↻ Loop</button>
       <label>♩ {{tempo}} BPM <input aria-label="Tempo" type="range" min="40" max="220" v-model.number="tempo" :disabled="busy" @input="dirty=true"></label>
-      <label>Capo <select aria-label="Capo" :value="capo" :disabled="busy || recording" @change="setCapo">
-        <option v-for="n in 13" :key="n" :value="n-1" :disabled="n-1>maxCapo">{{n===1?'Off':n-1}}</option>
-      </select></label>
       <span class="grow" role="status">{{error || (sampler.isLoading.value ? 'Loading guitar…' : message || (dirty ? 'Unsaved changes' : ''))}}</span>
       <button @click="undo" :disabled="!history.length || recording">↶ Undo</button>
     </div>
-    <section v-for="g in guitars" :key="g" class="track" :class="{backing:g===1}" :aria-label="names[g]">
+    <section v-for="g in visibleParts" :key="g" class="track" :class="{backing:g===1}" :aria-label="names[g]">
       <div class="trackhead">
         <b>{{g+1}} · {{names[g]}}</b>
+        <label>Capo <select :aria-label="names[g]+' capo'" :value="capos[g]" :disabled="busy || recording" @change="setCapo(g,$event)">
+          <option v-for="n in 13" :key="n" :value="n-1" :disabled="n-1>maxCapo[g]!">{{n===1?'Off':n-1}}</option>
+        </select></label>
         <button :aria-pressed="muted[g]" :disabled="busy" @click="muted[g]=!muted[g]">{{muted[g]?'Unmute':'Mute'}}</button>
       </div>
       <div class="score" :style="{'--steps':steps}">
@@ -38,7 +43,7 @@
             <input :aria-label="'Pattern for bar '+(firstBar+b)" :value="patterns[b]?.pattern ?? ''"
               :disabled="busy || recording || !patterns[b]" maxlength="32" placeholder="Picking pattern"
               @input="changePattern(b,($event.target as HTMLInputElement).value)" />
-            <span v-if="capo && patterns[b]?.name">Sounds as {{sounding(patterns[b]!.name)}}</span>
+            <span v-if="capos[1] && patterns[b]?.name">Sounds as {{sounding(patterns[b]!.name)}}</span>
             <button v-if="patterns[b]" :disabled="busy || recording" @click="clearPattern(b)">Clear</button>
           </div>
           <p v-if="g===1 && patternError(b)" role="alert">{{patternError(b)}}</p>
@@ -102,7 +107,8 @@ import {useGuitarSampler} from '../composables/useGuitarSampler'
 type Bar = (number|null)[][]
 type Pattern = {name:string;pattern:string}
 type Patterns = Record<number,Pattern>
-type Piece = {backing?:Bar[];patterns?:Patterns;capo?:number;changes?:Record<number,string>;id:string;title:string;bars:Bar[];tempo:number;kind:'blank'|'picking'|'excerpt'}
+type Capos = [number,number]
+type Piece = {capos?:Capos;backing?:Bar[];patterns?:Patterns;capo?:number;changes?:Record<number,string>;id:string;title:string;bars:Bar[];tempo:number;kind:'blank'|'picking'|'excerpt'}
 type Position = {b:number;s:number;c:number}
 const sampler=useGuitarSampler()
 const blank=(width:number):Bar=>Array.from({length:6},()=>Array(width).fill(null))
@@ -110,24 +116,33 @@ const guitars=[0,1] as const
 const names=['Melody','Chords'] as const
 const muted=ref([false,false])
 const part=ref<0|1>(0)
+const both=ref(false)
+const visibleParts=computed(()=>both.value ? guitars : [part.value])
+function showPart(g:0|1){
+  both.value=false
+  if(part.value!==g)advance.value=false
+  part.value=g
+}
 const tracks=ref<[Bar[],Bar[]]>([[blank(8),blank(8)],[blank(8),blank(8)]])
 const bars=computed(()=>tracks.value[part.value])
 const totalSteps=computed(()=>bars.value.length*steps.value)
-const capo=ref(0)
+const capos=ref<Capos>([0,0])
+const capo=computed(()=>capos.value[part.value])
 const patterns=ref<Patterns>({})
-const maxCapo=computed(()=>{
+const maxCapo=computed(()=>tracks.value.map(track=>{
   let highest=0
-  for(const track of tracks.value)for(const bar of track)for(const row of bar)for(const f of row)highest=Math.max(highest,f??0)
+  for(const bar of track)for(const row of bar)for(const f of row)highest=Math.max(highest,f??0)
   return Math.min(12,22-highest)
-})
-function setCapo(event:Event){
+}))
+function setCapo(g:0|1,event:Event){
   stop()
   remember()
-  capo.value=Number((event.target as HTMLSelectElement).value)
+  part.value=g
+  capos.value[g]=Number((event.target as HTMLSelectElement).value)
 }
 function sounding(name:string){
   const root=NOTE_NAMES.indexOf(name[0]!)
-  return NOTE_NAMES[(root+capo.value)%12]+name.slice(1)
+  return NOTE_NAMES[(root+capos.value[1])%12]+name.slice(1)
 }
 function shapeFrets(name:string){
   const shape=chords.find(ch=>ch.name===name)!
@@ -185,11 +200,11 @@ const firstBar=computed(()=>kind.value==='excerpt'?17:1)
 const sel=ref<Position>({b:0,s:0,c:0})
 // A -1 in the top row is an explicit rest. Empty columns let strings ring.
 function rowRest(b:number,c:number,g=part.value){return tracks.value[g][b]?.[0]?.[c]===-1}
-const history=ref<Array<{capo:number;patterns:Patterns;pos:Position;part:0|1;before:[Bar[],Bar[]];advance:boolean}>>([])
+const history=ref<Array<{capos:Capos;patterns:Patterns;pos:Position;part:0|1;before:[Bar[],Bar[]];advance:boolean}>>([])
 const advance=ref(false)
 const copyBars=(track:Bar[])=>track.map(bar=>bar.map(row=>row.slice()))
 function remember(){
-  history.value.push({capo:capo.value,patterns:{...patterns.value},pos:sel.value,part:part.value,before:[copyBars(tracks.value[0]),copyBars(tracks.value[1])],advance:advance.value})
+  history.value.push({capos:[...capos.value],patterns:{...patterns.value},pos:sel.value,part:part.value,before:[copyBars(tracks.value[0]),copyBars(tracks.value[1])],advance:advance.value})
   if(history.value.length>100)history.value.shift()
   dirty.value=true
   message.value=''
@@ -219,7 +234,7 @@ function save(){
     const current=list.find(p=>p.id===id.value)
     const name=title.value.trim()
     const uid=current?.title===name ? current.id : crypto.randomUUID()
-    const item={capo:capo.value,patterns:patterns.value,id:uid,title:name,bars:tracks.value[0],backing:tracks.value[1],tempo:tempo.value,kind:kind.value}
+    const item={capos:capos.value,patterns:patterns.value,id:uid,title:name,bars:tracks.value[0],backing:tracks.value[1],tempo:tempo.value,kind:kind.value}
     localStorage.setItem(key,JSON.stringify([item,...list.filter(p=>p.id!==uid)]))
     id.value=uid
     dirty.value=false
@@ -241,7 +256,7 @@ function openPiece(source:Piece|Piece['kind'],duet=false){
   history.value=[]
   kind.value=typeof source==='string'?source:source.kind
   id.value=''
-  capo.value=typeof source==='string'?0:source.capo??0
+  capos.value=typeof source==='string' ? [0,0] : source.capos ?? [source.capo??0,source.capo??0]
   patterns.value=typeof source==='string'?{}:{...source.patterns}
   part.value=0
   muted.value=[false,false]
@@ -299,6 +314,8 @@ function openPiece(source:Piece|Piece['kind'],duet=false){
       melody[b%4]!.forEach((fret,i)=>bar[0]![i*2]=fret)
     })
   }
+  const hasNotes=(track:Bar[])=>track.some(bar=>bar.some(row=>row.some(f=>f!==null && f>=0)))
+  if(!hasNotes(tracks.value[0]) && hasNotes(tracks.value[1]))part.value=1
   sel.value={b:0,s:0,c:0}
   loop.value=false
   dirty.value=false
@@ -327,7 +344,8 @@ async function prepare(playing:boolean){
   }
 }
 async function hear(s:number,f:number){
-  if(await prepare(false))sampler.playString(s+1,f+capo.value,{fingers:true})
+  const guitar=part.value, physicalFret=f+capos.value[guitar]
+  if(await prepare(false))sampler.playString(s+1,physicalFret,{fingers:true,guitar})
 }
 function select(b:number,s:number,c:number,listen=true){
   advance.value=false
@@ -336,14 +354,21 @@ function select(b:number,s:number,c:number,listen=true){
   if(listen && fret.value!==null && fret.value>=0)hear(s,fret.value)
 }
 function place(slot:number,s:number,f:number){
+  const target=slot>=totalSteps.value?1:0
+  // Preserve the physical pitch when dragging between guitars.
+  const relativeFret=f+capo.value-capos.value[target]
+  if(relativeFret<0){
+    message.value='Choose a fret at or above the '+names[target]+' capo (fret '+capos.value[target]+').'
+    return
+  }
   remember()
-  part.value=slot>=totalSteps.value?1:0
+  part.value=target
   slot%=totalSteps.value
   const b=Math.floor(slot/steps.value), c=slot%steps.value
   const bar=bars.value[b]!
   if(rowRest(b,c))bar[0]![c]=null
   if(part.value===1)delete patterns.value[b]
-  bar[s]![c]=f
+  bar[s]![c]=relativeFret
   select(b,s,c)
 }
 function erase(){
@@ -365,7 +390,7 @@ function undo(){
   stop()
   patterns.value=entry.patterns
   part.value=entry.part
-  capo.value=entry.capo
+  capos.value=entry.capos
   tracks.value=entry.before
   sel.value=entry.pos
   advance.value=entry.advance
@@ -439,7 +464,7 @@ async function play(bar?:number){
           const note=row[c]
           if(note!=null && note>=0 && when>=now-.05){
             const velocity=(guitar===0 ? .76 : s>=3 ? .68 : .6)+(c===0 ? .05 : 0)
-            sampler.playString(s+1,note+capo.value,{when,fingers:true,velocity,guitar})
+            sampler.playString(s+1,note+capos.value[guitar],{when,fingers:true,velocity,guitar})
           }
         })
       }
@@ -461,6 +486,14 @@ h2{font-size:20px;margin:0}
 button,select{font:600 14px system-ui;border:1px solid #aaa4bb;border-radius:12px;padding:9px 13px;background:white;color:#29253c;cursor:pointer}
 button:disabled{opacity:.5}
 header button{background:#413958;color:white;border-color:#746c87}
+.views{display:flex;background:#1d192e;border-radius:13px;padding:3px}
+.views button{border:0;background:transparent;padding:7px 12px;border-radius:10px;font-size:13px}
+.views button:hover:not(:disabled):not([aria-pressed=true]){background:#413958}
+@container(max-width:800px){
+  .views{order:1;width:100%}
+  .views button{flex:1}
+  header .grow{min-width:100px}
+}
 header button[aria-pressed=true]{background:#7ee2bf;color:#282039}
 .play{background:#ffcf61;color:#282039;box-shadow:0 3px #bc772e;border:0;min-width:88px}
 input{display:block;accent-color:#ffcf61;width:115px}
@@ -516,7 +549,7 @@ dialog h2{margin:0}
   .strip input{width:80px}
 }
 .string button span.rest{background:#e7defb;border-radius:6px;font:bold 13px system-ui}
-@media(max-height:650px){
+@media(max-height:800px), (max-width:700px){
   .studio{margin:2px auto}
   header,.strip,.deck{padding:4px 8px}
   header svg{height:34px}
@@ -530,12 +563,12 @@ dialog h2{margin:0}
   .string span,.string i{width:20px;height:20px}
 }
 .hint{font-size:12px;margin:0 0 4px}
-.strip select{padding:4px}
+.trackhead label{font-size:12px;font-weight:600}
 @media(max-height:650px){.harmony{height:25px}.strip input{width:60px}.strip label{gap:3px}}
 .trackhead,.line{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .trackhead{margin:4px 18px;color:#684521}
 .backing .trackhead{color:#226857}
-.trackhead button,.line button,.line select{font-size:12px;padding:4px 9px}
+.trackhead button,.trackhead select,.line button,.line select{font-size:12px;padding:4px 9px}
 .trackhead button[aria-pressed=true]{background:#453a54;color:white}
 .line input{width:154px;max-width:45%;border:1px solid #b9accf;border-radius:8px;font:bold 15px monospace;padding:4px 8px;letter-spacing:.15em}
 .track .string span:not(.rest){background:#ffcf61}
@@ -548,4 +581,17 @@ dialog h2{margin:0}
 .track .ruler{height:20px}
 .track p{color:#a52a43;margin:2px}
 .line{font-size:12px}
+@container(max-width:500px){
+  header svg{display:none}
+  header .grow{min-width:78px}
+  .title{font-size:16px}
+  .strip,.mode,header{gap:5px}
+  .strip .grow{min-width:0}
+  .strip .play{min-width:0}
+  .mode button,.strip button,header button{font-size:12px;padding:6px}
+  .mode b{font-size:12px}
+  .line{gap:4px}
+  .line input{width:120px;letter-spacing:.08em}
+  .strip input{width:55px}
+}
 </style>
