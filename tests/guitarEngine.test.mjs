@@ -159,3 +159,43 @@ test('loader retries AAC when Opus decoding fails and keeps layer gains finite',
     assert.ok(bank[0].onset >= 0 && bank[0].lead >= 0)
   } finally { globalThis.fetch = originalFetch }
 })
+
+test('accompaniment strums stay on the second guitar', () => {
+  const { engine, events } = strumRecorder()
+  engine.strum(chord, { guitar: 1, direction: 'up', when: 12 })
+  assert.deepEqual(events.map(e => e.guitar), [1, 1, 1, 1, 1, 1])
+})
+
+const road = await import(moduleUrl(await readFile(new URL('../src/data/ordinaryRoad.ts', import.meta.url), 'utf8')))
+test('Ordinary Road unfolds the D.S., coda and three chorus passes', () => {
+  const { bars, patterns } = road.ordinaryRoad()
+  assert.equal(bars.length, 92)
+  assert.equal(patterns.length, bars.length)
+  assert.equal(road.roadLength, bars.length)
+  assert.ok(bars.every(bar => bar.length === 6 && bar.every(row => row.length === 16)))
+  assert.deepEqual(bars.slice(28,48), [...bars.slice(0,4), ...bars.slice(12,28)])
+  assert.equal(patterns.filter(p => p.pinch).length, 8)
+  assert.equal(patterns.filter(p => p.strum).length, 24)
+  assert.deepEqual(bars.slice(60,68), bars.slice(68,76))
+  assert.equal(bars[67][1][10], 3)
+  assert.equal(bars[83][1][10], null)
+  assert.equal(bars[91][2][0], 0)
+  assert.equal(bars[91].flat().filter(f => f !== null).length, 1)
+  bars[0][0][0] = 8
+  assert.equal(bars[28][0][0], -1)
+})
+
+test('custom melody uses the four requested positions and the alternate preserves pitch', () => {
+  const custom = road.ordinaryRoad('custom')
+  const original = road.ordinaryRoad()
+  const alternate = road.ordinaryRoad('position12')
+  assert.deepEqual(custom.patterns, original.patterns)
+  const verse = custom.bars[4]
+  assert.deepEqual([verse[4][10], verse[3][12], verse[3][2], verse[2][6]], [12,10,12,12])
+  const pitches = (bars, capo) => bars.map(bar => bar[0].map((_, c) => {
+    const string = bar.findIndex(row => row[c] !== null)
+    if (string < 0 || bar[string][c] < 0) return null
+    return [64,59,55,50,45,40][string] + bar[string][c] + capo
+  }))
+  assert.deepEqual(pitches(alternate.bars, 0), pitches(original.bars, 2))
+})

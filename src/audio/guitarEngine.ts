@@ -54,6 +54,7 @@ export interface PluckOptions {
 }
 
 export interface StrumOptions {
+  guitar?: 0 | 1
   direction?: 'down' | 'up'
   velocity?: number
   when?: number
@@ -220,6 +221,7 @@ export class GuitarEngine {
         ? 1 - 0.04 * i
         : 1 - 0.07 * i
       this.pluck(sf.string, sf.fret, {
+        guitar: options.guitar,
         when,
         velocity: velocity * emphasis,
         palmMute: options.palmMute,
