@@ -46,6 +46,7 @@
         <label>Capo <select :aria-label="names[g]+' capo'" :value="capos[g]" :disabled="busy || recording" @change="setCapo(g,$event)">
           <option v-for="n in 13" :key="n" :value="n-1" :disabled="n-1>maxCapo[g]!">{{n===1?'Off':n-1}}</option>
         </select></label>
+        <button v-if="g===1" :aria-pressed="showLabels" @click="showLabels=!showLabels">Chord labels</button>
         <button :aria-pressed="muted[g]" :disabled="busy" @click="muted[g]=!muted[g]">{{muted[g]?'Unmute':'Mute'}}</button>
       </div>
       <div class="score" :class="{fine:steps>10}" :style="{'--steps':steps}">
@@ -104,6 +105,14 @@
           </button>
         </div>
         </div>
+        <div v-if="g===1 && showLabels" class="chordLane">
+          <button v-for="span in chordSpans(b,steps,patterns[b],chordLabels)" :key="span.start"
+            :style="{gridColumn:(span.start+1)+' / span '+(span.end-span.start)}"
+            :class="{unknown:!span.name,playing:active>=b*steps+span.start && active<b*steps+span.end}"
+            :disabled="busy || recording" :title="(span.name||'Add label')+' · Steps '+(span.start+1)+'–'+span.end"
+            :aria-label="'Chord label, bar '+(b+firstBar)+', steps '+(span.start+1)+'–'+span.end+', '+(span.name||'unlabeled')"
+            @click="editLabel(b,span)">{{span.name || (span.end-span.start>3?'＋ Label':'＋')}}</button>
+        </div>
         </article>
       </div>
     </section>
@@ -153,6 +162,26 @@
       <TabNeck :capo="capo" :recording="recording" :notes="shownNotes" @pick="pick" @place="place"
         @hover="(slot,s)=>{hoverSlot=slot;hoverString=s}"/>
     </section>
+    <dialog ref="labelDialog" class="labelDialog">
+      <form @submit.prevent="applyLabel(false)">
+        <h2>Chord label · Bar {{edit.bar+firstBar}}</h2>
+        <p>Labels only affect the display. Leave the name blank to hide it.</p>
+        <label>Chord name<input v-model="edit.name" autofocus maxlength="24" placeholder="e.g. G or Em7"></label>
+        <div class="bounds">
+          <label>From step<select v-model.number="edit.start">
+            <option v-for="n in steps" :key="n" :value="n" :disabled="n>edit.end">{{n}}</option>
+          </select></label>
+          <label>Through step<select v-model.number="edit.end">
+            <option v-for="n in steps" :key="n" :value="n" :disabled="n<edit.start">{{n}}</option>
+          </select></label>
+        </div>
+        <div class="bounds">
+          <button type="button" @click="applyLabel(true)">Auto</button>
+          <button type="button" @click="labelDialog?.close()">Cancel</button>
+          <button class="play">Apply</button>
+        </div>
+      </form>
+    </dialog>
     <dialog ref="library">
       <div class="mode"><h2 class="grow">Your tabs</h2><button @click="library?.close()">Close</button></div>
       <p>Saved in this browser</p>
@@ -173,6 +202,7 @@ import {houLai,houLaiDelay,houLaiLength,houLaiSections} from '../data/houLai'
 import baseChords from '../data/chords.json'
 import {allowed,gesture,houLaiTechniques,nextNote,symbols,type Techniques,type Technique} from '../data/tabTechniques'
 import type {PitchPoint} from '../audio/guitarEngine'
+import {chordSpans,type ChordLabels,type ChordSpan} from '../data/chordLabels'
 import {indexHolds,limitLength,melodyLengths,type Holds} from '../data/tabHolds'
 import {ordinaryRoad,roadLength,roadSections,type RoadFingering} from '../data/ordinaryRoad'
 import test from '../data/pickingTest.json'
@@ -187,7 +217,7 @@ type Patterns = Record<number,Pattern>
 type Capos = [number,number]
 const meters=['2/4','3/4','4/4','3/8','6/8'] as const
 type Meter=typeof meters[number]
-type Piece = {techniques?:Techniques;holds?:Holds;meter?:Meter;capos?:Capos;backing?:Bar[];patterns?:Patterns;capo?:number;changes?:Record<number,string>;id:string;title:string;bars:Bar[];tempo:number;kind:'blank'|'picking'|'excerpt'|'road'|'houLai'}
+type Piece = {chordLabels?:ChordLabels;techniques?:Techniques;holds?:Holds;meter?:Meter;capos?:Capos;backing?:Bar[];patterns?:Patterns;capo?:number;changes?:Record<number,string>;id:string;title:string;bars:Bar[];tempo:number;kind:'blank'|'picking'|'excerpt'|'road'|'houLai'}
 type Position = {b:number;s:number;c:number}
 const sampler=useGuitarSampler()
 const blank=(width:number):Bar=>Array.from({length:6},()=>Array(width).fill(null))
@@ -356,8 +386,8 @@ function countLabel(column:number){
 function changeMeter(input:HTMLSelectElement){
   const next=input.value as Meter
   const oldWidth=steps.value,width=gridWidth(kind.value,next)
-  const regroup=width!==oldWidth && tracks.value.some(track=>
-    track.some(bar=>bar.some(row=>row.some(f=>f!==null))))
+  const regroup=width!==oldWidth && (Object.keys(chordLabels.value).length>0 || tracks.value.some(track=>
+    track.some(bar=>bar.some(row=>row.some(f=>f!==null)))))
   if(regroup && !confirm('Regroup both guitars into '+next+' bars? Notes and rests keep their timing. Chord patterns become individual tab notes.')){
     input.value=meter.value
     return
@@ -374,6 +404,11 @@ function changeMeter(input:HTMLSelectElement){
       return source[Math.floor(i/oldWidth)]?.[s]?.[i%oldWidth] ?? null
     })))
   }
+  for(const [b,pattern] of Object.entries(patterns.value)){
+    for(const span of chordSpans(Number(b),oldWidth,pattern,chordLabels.value)){
+      for(let c=span.start;c<span.end;c++)chordLabels.value[Number(b)*oldWidth+c]=span.name
+    }
+  }
   patterns.value={}
   sel.value={b:Math.min(count-1,Math.floor(slot/width)),s:sel.value.s,c:slot%width}
   advance.value=false
@@ -384,11 +419,29 @@ const sel=ref<Position>({b:0,s:0,c:0})
 function rowRest(b:number,c:number,g=part.value){return tracks.value[g][b]?.[0]?.[c]===-1}
 const holds=ref<Holds>([{},{}])
 const techniques=ref<Techniques>([{},{}])
-const history=ref<Array<{techniques:Techniques;holds:Holds;meter:Meter;capos:Capos;patterns:Patterns;pos:Position;part:0|1;before:[Bar[],Bar[]];advance:boolean}>>([])
+const showLabels=ref(true)
+const chordLabels=ref<ChordLabels>({})
+const labelDialog=ref<HTMLDialogElement>()
+const edit=ref({bar:0,start:1,end:1,name:''})
+function editLabel(bar:number,span:ChordSpan){
+  edit.value={bar,start:span.start+1,end:span.end,name:span.name}
+  labelDialog.value?.showModal()
+}
+function applyLabel(auto:boolean){
+  const {bar,start,end,name}=edit.value
+  remember()
+  for(let c=start-1;c<end;c++){
+    const slot=bar*steps.value+c
+    if(auto)delete chordLabels.value[slot]
+    else chordLabels.value[slot]=name.trim()
+  }
+  labelDialog.value?.close()
+}
+const history=ref<Array<{chordLabels:ChordLabels;techniques:Techniques;holds:Holds;meter:Meter;capos:Capos;patterns:Patterns;pos:Position;part:0|1;before:[Bar[],Bar[]];advance:boolean}>>([])
 const advance=ref(false)
 const copyBars=(track:Bar[])=>track.map(bar=>bar.map(row=>row.slice()))
 function remember(){
-  history.value.push({techniques:[{...techniques.value[0]},{...techniques.value[1]}],holds:[{...holds.value[0]},{...holds.value[1]}],meter:meter.value,capos:[...capos.value],patterns:{...patterns.value},pos:sel.value,part:part.value,before:[copyBars(tracks.value[0]),copyBars(tracks.value[1])],advance:advance.value})
+  history.value.push({chordLabels:{...chordLabels.value},techniques:[{...techniques.value[0]},{...techniques.value[1]}],holds:[{...holds.value[0]},{...holds.value[1]}],meter:meter.value,capos:[...capos.value],patterns:{...patterns.value},pos:sel.value,part:part.value,before:[copyBars(tracks.value[0]),copyBars(tracks.value[1])],advance:advance.value})
   if(history.value.length>100)history.value.shift()
   dirty.value=true
   message.value=''
@@ -523,7 +576,7 @@ function read():Piece[]{
   return JSON.parse(localStorage.getItem(key)??'[]')
 }
 function currentPiece():Piece{
-  return {techniques:techniques.value,holds:holds.value,meter:meter.value,capos:capos.value,patterns:patterns.value,id:id.value,title:title.value,bars:tracks.value[0],
+  return {chordLabels:chordLabels.value,techniques:techniques.value,holds:holds.value,meter:meter.value,capos:capos.value,patterns:patterns.value,id:id.value,title:title.value,bars:tracks.value[0],
     backing:tracks.value[1],tempo:tempo.value,kind:kind.value}
 }
 function save(){
@@ -565,6 +618,7 @@ function loadPiece(source:Piece|Piece['kind'],variant:RoadFingering|'duet'='shee
   library.value?.close()
   finishRecording()
   history.value=[]
+  chordLabels.value=typeof source==="string"?{}:{...source.chordLabels}
   kind.value=typeof source==='string'?source:source.kind
   meter.value=typeof source==='string'?defaultMeter(source):source.meter??defaultMeter(source.kind)
   id.value=''
@@ -745,6 +799,7 @@ function undo(){
   const entry=history.value.pop()
   if(!entry)return
   stop()
+  chordLabels.value=entry.chordLabels
   techniques.value=entry.techniques
   holds.value=entry.holds
   meter.value=entry.meter
@@ -1106,4 +1161,17 @@ dialog h2{margin:0}
 .pill .tech{position:absolute;left:80%;top:-6px;z-index:3;pointer-events:none;background:#543493;color:#fff;
   font:700 10px/13px system-ui;letter-spacing:0;min-width:13px;border-radius:6px;padding:0 2px}
 .string .pill:has(.tech){z-index:1}
+.chordLane{display:grid;grid-template-columns:repeat(var(--steps),minmax(0,1fr));margin:5px 0 1px 28px}
+.chordLane button{min-width:0;margin:0 2px;padding:1px 0;height:22px;border:1px solid #94d2be;
+  color:#155446;background:#dbf6ec;font:bold 13px system-ui;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.chordLane button.unknown{background:transparent;border:1px dashed #becac5;color:#61726f;font-size:11px}
+.chordLane button.playing:not(.unknown){background:#226857;color:white}
+.chordLane button:hover{border-color:#226857}
+.chordLane button:disabled{opacity:1;cursor:default}
+.labelDialog label{display:grid;gap:4px;font-weight:600}
+.labelDialog input{width:100%;padding:10px;border:1px solid #aaa4bb;border-radius:10px;font:inherit}
+.bounds{display:flex;gap:10px;justify-content:flex-end;margin-top:16px}
+.bounds label{flex:1}
+.bounds button:first-child{margin-right:auto}
+@container(max-width:500px){.fine .chordLane{margin-left:21px}}
 </style>

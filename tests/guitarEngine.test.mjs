@@ -299,3 +299,21 @@ test('bend and vibrato amounts and connection constraints',()=>{
   assert.equal(nextNote(track,8,38,false,()=>false),undefined)
   assert.equal(Object.keys(techniques.houLaiTechniques()).length,7)
 })
+
+const {chordSpans}=await import(moduleUrl(await readFile(new URL('../src/data/chordLabels.ts',import.meta.url),'utf8')))
+test('chord capsules follow full bars, half bars and written three-chord fills',()=>{
+  assert.deepEqual(chordSpans(0,8,{name:'G'},{}),[{name:'G',start:0,end:8}])
+  assert.deepEqual(chordSpans(0,16,{name:'Em',second:'C'},{}),[
+    {name:'Em',start:0,end:8},{name:'C',start:8,end:16},
+  ])
+  assert.deepEqual(chordSpans(60,16,later.houLai().patterns[60],{}),[
+    {name:'F',start:0,end:4},{name:'G',start:4,end:12},{name:'Em',start:12,end:16},
+  ])
+})
+test('manual chord names can replace or hide individual steps without changing a pattern',()=>{
+  const pattern=Object.freeze({name:'G'})
+  assert.deepEqual(chordSpans(1,4,pattern,{4:'',5:'G7',6:'G7'}),[
+    {name:'',start:0,end:1},{name:'G7',start:1,end:3},{name:'G',start:3,end:4},
+  ])
+  assert.deepEqual(chordSpans(0,8,undefined,{}),[{name:'',start:0,end:8}])
+})
