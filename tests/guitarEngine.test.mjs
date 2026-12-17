@@ -64,7 +64,7 @@ test('crossing a muted string takes time without playing it', () => {
 function mockPlayer() {
   const starts = []
   const sources = []
-  const param = () => ({ value: 0, setValueAtTime() {}, linearRampToValueAtTime() {}, setTargetAtTime() {}, cancelScheduledValues() {} })
+  const param = () => ({ value: 0, ramps: [], setValueAtTime() {}, linearRampToValueAtTime(...args) {this.ramps.push(args)}, setTargetAtTime() {}, cancelScheduledValues() {} })
   const node = () => ({ connect(target) { return target }, disconnect() {} })
   const engine = new GuitarEngine()
   engine.humanize = 0
@@ -265,4 +265,37 @@ test('后来 keeps both endings, D.S. and coda in order within frets 8–12', ()
     const [a,m,z]=cells.map(c=>c+later.houLaiDelay(b,c,g))
     assert.ok(Math.abs((m-a)-(z-m))<1e-8)
   }
+})
+
+const techniques=await import(moduleUrl(await readFile(new URL('../src/data/tabTechniques.ts',import.meta.url),'utf8')))
+test('linked gestures use one sampled attack and pitch changes relative to the first fret',()=>{
+  const {engine,starts,sources}=mockPlayer()
+  const pitch=[
+    ...techniques.gesture('hammer',0,.15,0,100),
+    ...techniques.gesture('pull',.15,.15,100,0),
+    ...techniques.gesture('slide',.3,.4,0,-200),
+  ]
+  engine.pluck(1,5,{when:11,pitch,guitar:1})
+  assert.equal(starts.length,1)
+  assert.deepEqual(sources[0].detune.ramps.map(([v])=>v),[0,100,100,0,0,-200])
+  assert.equal(sources[0].detune.ramps.at(-1)[1],11.7)
+  assert.ok(pitch.at(-1).time-pitch.at(-2).time>.2)
+})
+test('bend and vibrato amounts and connection constraints',()=>{
+  const {gesture,allowed,nextNote}=techniques
+  assert.equal(gesture('half',0,.5,0,0).at(-1).cents,100)
+  assert.equal(gesture('bend',0,.5,0,0).at(-1).cents,200)
+  const wave=gesture('vibrato',0,1,0,0)
+  assert.equal(wave.at(-1).cents,0)
+  assert.ok(wave.some(p=>p.cents>0)&&wave.some(p=>p.cents<0))
+  assert.equal(allowed('slide',0,5),false)
+  assert.equal(allowed('pull',5,0),true)
+  assert.equal(allowed('hammer',5,2),false)
+  const track=Array.from({length:2},()=>Array.from({length:6},()=>Array(8).fill(null)))
+  track[0][2][6]=2
+  track[1][2][1]=5
+  assert.deepEqual(nextNote(track,8,38,true,()=>false),{key:56,fret:5})
+  track[1][0][0]=-1
+  assert.equal(nextNote(track,8,38,false,()=>false),undefined)
+  assert.equal(Object.keys(techniques.houLaiTechniques()).length,7)
 })

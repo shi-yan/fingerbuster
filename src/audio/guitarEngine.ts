@@ -37,7 +37,14 @@ interface Voice {
   cutoff: number
 }
 
+export interface PitchPoint {
+  time: number // seconds from the initial attack
+  cents: number // relative to the originally plucked fret
+  contact?: 'hammer' | 'pull'
+}
+
 export interface PluckOptions {
+  pitch?: PitchPoint[]
   /** Separate six-string voice banks sharing one clock and sample cache. */
   guitar?: 0 | 1
   /** 0..1 playing strength (default 0.7) */
@@ -138,7 +145,8 @@ export class GuitarEngine {
     const source = ctx.createBufferSource()
     source.buffer = sample.buffer
     source.playbackRate.value = Math.pow(2, (midi - sample.midi) / 12)
-    source.detune.value = gaussian() * h
+    const tuning = gaussian() * h
+    source.detune.value = tuning
 
     let cutoff = Math.min(20000, Math.max(1200 * 15 ** Math.min(1, velocity / sample.velHi), frequency(midi) * 4))
     cutoff = clamp(cutoff * Math.exp(0.15 * gaussian() * h), 300, 20000)
@@ -172,6 +180,22 @@ export class GuitarEngine {
     if (options.strummed && !options.palmMute) gain.gain.setTargetAtTime(level * dbGain(-1.5), when + 0.015, 0.05)
     if (options.palmMute) {
       gain.gain.setTargetAtTime(0, when + 0.015, TAU_PALM_MUTE)
+    }
+
+    // Keep one vibrating sample across the whole phrase. A brief dip and
+    // rebound models finger contact without retriggering the pick transient.
+    if (options.pitch?.length) {
+      source.detune.setValueAtTime(tuning, when)
+      for (const point of options.pitch) {
+        const t = when + point.time
+        source.detune.linearRampToValueAtTime(tuning + point.cents, t)
+        if (point.contact) {
+          gain.gain.setValueAtTime(level, t - .009)
+          gain.gain.linearRampToValueAtTime(level * .62, t - .003)
+          gain.gain.linearRampToValueAtTime(level * (point.contact === 'hammer' ? 1.28 : 1.12), t + .005)
+          gain.gain.linearRampToValueAtTime(level, t + .04)
+        }
+      }
     }
 
     // Pick-position comb filtering. Guitoro's dry guitar is centered; its

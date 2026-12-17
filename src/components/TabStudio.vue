@@ -96,7 +96,9 @@
             @keydown.shift.right.prevent="selectNote(g,b,s,c);setLength(duration+1)"
             @keydown.shift.left.prevent="selectNote(g,b,s,c);setLength(duration-1)">
             <span class="rest" v-if="f===-1">R</span><span v-else-if="f!==null || spanAt(g,s,b*steps+c)" class="pill">{{f ?? (c===0 ? spanAt(g,s,b*steps+c)?.fret : null)}}
-              <em v-if="!busy && !recording && !(g===1 && patterns[b]?.strum) && (spanAt(g,s,b*steps+c)?.end ?? b*steps+c)===b*steps+c"
+              <small v-if="f!=null && marks[g]![((b*steps+c)*6+s)]" class="tech"
+                :title="marks[g]![((b*steps+c)*6+s)]!.label">{{marks[g]![((b*steps+c)*6+s)]!.symbol}}</small>
+              <em v-if="!busy && !recording && !marks[g]![(b*steps+c)*6+s]?.target && !(g===1 && patterns[b]?.strum) && (spanAt(g,s,b*steps+c)?.end ?? b*steps+c)===b*steps+c"
                 class="grip" title="Drag to change duration" @pointerdown.stop.prevent="beginLength($event,g,s,b*steps+c)" @click.stop></em>
             </span><i v-else>+</i>
           </button>
@@ -117,9 +119,22 @@
       <button @click="addBar" :disabled="invalid || busy || recording">＋ Bar</button>
       <span class="grow">{{meter}} · {{division===8?'Eighth notes':'Sixteenth notes'}}</span>
       <div class="length" v-if="!recording && fret!==null && fret>=0 && !(part===1 && patterns[sel.b]?.strum)">
+        <select aria-label="Technique" :disabled="busy" :value="marks[part]![selectedKey]?.mark??''"
+          @change="setTechnique(($event.target as HTMLSelectElement).value as Technique|'')">
+          <option value="">Plain</option>
+          <optgroup :label="destination ? 'To fret '+destination.fret+' on this string' : 'Add another note on this string'">
+            <option v-for="name in linked" :key="name" :value="name" :disabled="!allowed(name,fret,destination?.fret)">{{labels[name]}}</option>
+          </optgroup>
+          <optgroup label="On a fretted note">
+            <option v-for="name in single" :key="name" :value="name" :disabled="!allowed(name,fret)">{{labels[name]}}</option>
+          </optgroup>
+        </select>
+        <b v-if="marks[part]![selectedKey]?.target">→ fret {{destination?.fret}}</b>
+        <template v-else>
         <button aria-label="Shorten note" :disabled="busy || duration<=1" @click="setLength(duration-1)">−</button>
         <b>{{duration}}/{{division}}</b>
         <button aria-label="Extend note" :disabled="busy || boundedLength(part,selectedKey,duration+1)<=duration" @click="setLength(duration+1)">+</button>
+        </template>
       </div>
       <button @click="erase" :disabled="(fret===null && !rowRest(sel.b,sel.c)) || recording">Erase</button>
       <button @click="play(sel.b)" :disabled="busy || recording">▶ Bar {{sel.b+firstBar}}</button>
@@ -156,6 +171,8 @@ import {NOTE_NAMES} from '../utils/noteNames'
 import TabNeck from './TabNeck.vue'
 import {houLai,houLaiDelay,houLaiLength,houLaiSections} from '../data/houLai'
 import baseChords from '../data/chords.json'
+import {allowed,gesture,houLaiTechniques,nextNote,symbols,type Techniques,type Technique} from '../data/tabTechniques'
+import type {PitchPoint} from '../audio/guitarEngine'
 import {indexHolds,limitLength,melodyLengths,type Holds} from '../data/tabHolds'
 import {ordinaryRoad,roadLength,roadSections,type RoadFingering} from '../data/ordinaryRoad'
 import test from '../data/pickingTest.json'
@@ -170,7 +187,7 @@ type Patterns = Record<number,Pattern>
 type Capos = [number,number]
 const meters=['2/4','3/4','4/4','3/8','6/8'] as const
 type Meter=typeof meters[number]
-type Piece = {holds?:Holds;meter?:Meter;capos?:Capos;backing?:Bar[];patterns?:Patterns;capo?:number;changes?:Record<number,string>;id:string;title:string;bars:Bar[];tempo:number;kind:'blank'|'picking'|'excerpt'|'road'|'houLai'}
+type Piece = {techniques?:Techniques;holds?:Holds;meter?:Meter;capos?:Capos;backing?:Bar[];patterns?:Patterns;capo?:number;changes?:Record<number,string>;id:string;title:string;bars:Bar[];tempo:number;kind:'blank'|'picking'|'excerpt'|'road'|'houLai'}
 type Position = {b:number;s:number;c:number}
 const sampler=useGuitarSampler()
 const blank=(width:number):Bar=>Array.from({length:6},()=>Array(width).fill(null))
@@ -366,11 +383,12 @@ const sel=ref<Position>({b:0,s:0,c:0})
 // A -1 in the top row is an explicit rest. Empty columns let strings ring.
 function rowRest(b:number,c:number,g=part.value){return tracks.value[g][b]?.[0]?.[c]===-1}
 const holds=ref<Holds>([{},{}])
-const history=ref<Array<{holds:Holds;meter:Meter;capos:Capos;patterns:Patterns;pos:Position;part:0|1;before:[Bar[],Bar[]];advance:boolean}>>([])
+const techniques=ref<Techniques>([{},{}])
+const history=ref<Array<{techniques:Techniques;holds:Holds;meter:Meter;capos:Capos;patterns:Patterns;pos:Position;part:0|1;before:[Bar[],Bar[]];advance:boolean}>>([])
 const advance=ref(false)
 const copyBars=(track:Bar[])=>track.map(bar=>bar.map(row=>row.slice()))
 function remember(){
-  history.value.push({holds:[{...holds.value[0]},{...holds.value[1]}],meter:meter.value,capos:[...capos.value],patterns:{...patterns.value},pos:sel.value,part:part.value,before:[copyBars(tracks.value[0]),copyBars(tracks.value[1])],advance:advance.value})
+  history.value.push({techniques:[{...techniques.value[0]},{...techniques.value[1]}],holds:[{...holds.value[0]},{...holds.value[1]}],meter:meter.value,capos:[...capos.value],patterns:{...patterns.value},pos:sel.value,part:part.value,before:[copyBars(tracks.value[0]),copyBars(tracks.value[1])],advance:advance.value})
   if(history.value.length>100)history.value.shift()
   dirty.value=true
   message.value=''
@@ -396,13 +414,48 @@ const visible=computed(()=>Array.from({length:pageSize.value},(_,i)=>page.value+
 const spans=computed(()=>guitars.map(g=>indexHolds(tracks.value[g],steps.value,holds.value[g],g===0 && song.value)))
 function clearLengths(g:0|1,b:number,c?:number){
   const start=(b*steps.value+(c??0))*6
-  for(let i=0;i<(c===undefined?steps.value:1)*6;i++)delete holds.value[g][start+i]
+  for(let i=0;i<(c===undefined?steps.value:1)*6;i++){
+    delete holds.value[g][start+i]
+    delete techniques.value[g][start+i]
+  }
 }
 function spanAt(g:0|1,s:number,slot:number){return spans.value[g]![slot*6+s]}
 const shownNotes=computed(()=>bars.value[Math.floor(focusSlot.value/steps.value)]!.map((row,s)=>
   spanAt(part.value,s,focusSlot.value)?.fret??row[focusSlot.value%steps.value]??null))
 const selectionSlot=computed(()=>sel.value.b*steps.value+sel.value.c)
 const selectedKey=computed(()=>selectionSlot.value*6+sel.value.s)
+const linked=['hammer','pull','slide'] as const
+const single=['half','bend','vibrato'] as const
+const labels={hammer:'Hammer-on',pull:'Pull-off',slide:'Slide',half:'Bend ½ step',bend:'Bend 1 step',vibrato:'Vibrato'}
+function targetFor(g:0|1,key:number){
+  const width=steps.value
+  return nextNote(tracks.value[g],width,key,g===0 && song.value,slot=>{
+    const pattern=patterns.value[Math.floor(slot/width)]
+    return g===1 && !!(pattern?.strum || pattern?.tab?.split(' ')[slot%width]==='*')
+  })
+}
+const destination=computed(()=>targetFor(part.value,selectedKey.value))
+type Mark={mark:Technique;symbol:string;label:string;target?:number}
+const marks=computed(()=>guitars.map(g=>{
+  const result:Record<number,Mark>={}
+  for(const [id,mark] of Object.entries(techniques.value[g])){
+    const key=Number(id),slot=Math.floor(key/6),b=Math.floor(slot/steps.value)
+    const from=tracks.value[g][b]?.[key%6]?.[slot%steps.value]
+    if(from==null || from<0 || (g===1 && patterns.value[b]?.strum))continue
+    const target=single.some(t=>t===mark)?undefined:targetFor(g,key)
+    if(!allowed(mark,from,target?.fret))continue
+    result[key]={mark,target:target?.key,symbol:mark==='slide' && target!.fret<from?'↘':symbols[mark],
+      label:labels[mark]+(target?' to fret '+target.fret:'')}
+  }
+  return result
+}))
+function setTechnique(mark:Technique|''){
+  remember()
+  const key=selectedKey.value,g=part.value
+  if(!mark)delete techniques.value[g][key]
+  else techniques.value[g][key]=mark
+  if(fret.value!=null)hear(sel.value.s,fret.value)
+}
 const duration=computed(()=>{
   const span=spanAt(part.value,sel.value.s,selectionSlot.value)
   return span ? span.end-span.start+1 : 1
@@ -429,7 +482,7 @@ function boundedLength(g:0|1,key:number,length:number){
   return limitLength(tracks.value[g],steps.value,key,length,g===0 && song.value)
 }
 function setLength(length:number){
-  if(fret.value===null || fret.value<0 || recording.value || busy.value || (part.value===1 && patterns.value[sel.value.b]?.strum))return
+  if(marks.value[part.value]![selectedKey.value]?.target || fret.value===null || fret.value<0 || recording.value || busy.value || (part.value===1 && patterns.value[sel.value.b]?.strum))return
   remember()
   holds.value[part.value][selectedKey.value]=boundedLength(part.value,selectedKey.value,length)
 }
@@ -470,7 +523,7 @@ function read():Piece[]{
   return JSON.parse(localStorage.getItem(key)??'[]')
 }
 function currentPiece():Piece{
-  return {holds:holds.value,meter:meter.value,capos:capos.value,patterns:patterns.value,id:id.value,title:title.value,bars:tracks.value[0],
+  return {techniques:techniques.value,holds:holds.value,meter:meter.value,capos:capos.value,patterns:patterns.value,id:id.value,title:title.value,bars:tracks.value[0],
     backing:tracks.value[1],tempo:tempo.value,kind:kind.value}
 }
 function save(){
@@ -591,6 +644,8 @@ function loadPiece(source:Piece|Piece['kind'],variant:RoadFingering|'duet'='shee
   }
   holds.value=typeof source!=='string' && source.holds ? source.holds :
     [song.value ? melodyLengths(tracks.value[0],steps.value) : {},{}]
+  techniques.value=typeof source!=='string' && source.techniques ? source.techniques :
+    [{},fullHouLai.value ? houLaiTechniques() : {}]
   const hasNotes=(track:Bar[])=>track.some(bar=>bar.some(row=>row.some(f=>f!==null && f>=0)))
   if(!hasNotes(tracks.value[0]) && hasNotes(tracks.value[1]))part.value=1
   sel.value={b:0,s:0,c:0}
@@ -620,9 +675,30 @@ async function prepare(playing:boolean){
     return false
   }
 }
+function phrase(g:0|1,key:number,last:number,at:(slot:number)=>number){
+  const start=Math.floor(key/6),s=key%6,base=at(start)
+  const read=(slot:number)=>tracks.value[g][Math.floor(slot/steps.value)]![s]![slot%steps.value]!
+  const origin=read(start)
+  const points:PitchPoint[]=[]
+  let slot=start
+  while(slot<last){
+    const info=marks.value[g]![slot*6+s]
+    if(!info)break
+    const target=info.target==null?undefined:Math.floor(info.target/6)
+    if(target!=null && target>=last)break
+    const end=target??Math.min(last,(spanAt(g,s,slot)?.end??slot)+1)
+    const from=(read(slot)-origin)*100
+    points.push(...gesture(info.mark,at(slot)-base,at(end)-at(slot),from,target==null?from:(read(target)-origin)*100))
+    if(target==null)break
+    slot=target
+  }
+  return {points,through:slot}
+}
 async function hear(s:number,f:number){
   const guitar=part.value, physicalFret=f+capos.value[guitar]
-  if(await prepare(false))sampler.playString(s+1,physicalFret,{fingers:true,guitar})
+  const pitch=!recording.value && fret.value===f && sel.value.s===s ?
+    phrase(guitar,selectedKey.value,totalSteps.value,i=>i*240/division.value/tempo.value).points : []
+  if(await prepare(false))sampler.playString(s+1,physicalFret,{fingers:true,guitar,pitch})
 }
 function select(b:number,s:number,c:number,listen=true){
   advance.value=false
@@ -645,6 +721,7 @@ function place(slot:number,s:number,f:number){
   const bar=bars.value[b]!
   if(rowRest(b,c))bar[0]![c]=null
   if(part.value===1)delete patterns.value[b]
+  delete techniques.value[target][slot*6+s]
   delete holds.value[target][slot*6+s]
   bar[s]![c]=relativeFret
   select(b,s,c)
@@ -653,7 +730,8 @@ function erase(){
   const {b,s,c}=sel.value
   remember()
   if(part.value===1)delete patterns.value[b]
-  delete holds.value[part.value][(b*steps.value+c)*6+s]
+  delete techniques.value[part.value][selectedKey.value]
+  delete holds.value[part.value][selectedKey.value]
   bars.value[b]![rowRest(b,c)?0:s]![c]=null
   advance.value=false
   stop()
@@ -667,6 +745,7 @@ function undo(){
   const entry=history.value.pop()
   if(!entry)return
   stop()
+  techniques.value=entry.techniques
   holds.value=entry.holds
   meter.value=entry.meter
   patterns.value=entry.patterns
@@ -729,6 +808,8 @@ async function play(bar?:number,from=0){
   }
   const playbackSpans=spans.value
   const timeAt=(i:number)=>start+Math.floor(i/length)*offsets[length]!+offsets[i%length]!
+  // Only suppress attacks actually reached from this playback start.
+  const through=guitars.map(()=>Array<number>(6).fill(-1))
   let cursor=-1
   let next=0
   let end=loop.value ? Infinity : length
@@ -751,9 +832,11 @@ async function play(bar?:number,from=0){
         if(muted.value[guitar])continue
         const delay=fullHouLai.value && (guitar===0 || patterns.value[b]?.tab) ? houLaiDelay(b,c,guitar) : 0
         const when=timeAt(next)+delay*interval
+        const ringing=through[guitar]!
+        if(next%length===0)ringing.fill(-1)
         const sustained=playbackSpans[guitar]!
         for(let s=0;s<6;s++){
-          if(next>0 && sustained[(slot-1)*6+s]?.end===slot-1)sampler.muteString(s+1,when,guitar)
+          if(ringing[s]!<slot && next>0 && sustained[(slot-1)*6+s]?.end===slot-1)sampler.muteString(s+1,when,guitar)
         }
         const boundary=guitar===1
           ? (c===0 && next>0) || (c===8 && patterns.value[b]?.second && !patterns.value[b]?.third) || ((c===4 || c===12) && patterns.value[b]?.third)
@@ -761,6 +844,7 @@ async function play(bar?:number,from=0){
             (song.value && tracks.value[0][b]!.some(row=>(row[c]??-1)>=0))
         if(rowRest(b,c,guitar) || boundary || (next>0 && next%length===0)){
           for(let s=1;s<=6;s++){
+            if(ringing[s-1]!>=slot)continue
             const span=sustained[slot*6+s-1]
             if(!span || span.start===slot || next%length===0)sampler.muteString(s,when,guitar)
           }
@@ -783,9 +867,15 @@ async function play(bar?:number,from=0){
           const note=row[c]??(next%length===0 ? sustained[slot*6+s]?.fret : null)
           if(note!=null && note>=0 && when>=now-.05){
             const velocity=(guitar===0 ? .76 : s>=3 ? .68 : .6)+(c===0 ? .05 : 0)
-            const ornament=fullHouLai.value && guitar===1 && ((b===2 && (c===13 || c===15)) ||
-              (b===3 && (c===6 || c===7)) || (b===55 && (c===13 || c===15)) || (b===59 && c===7))
-            sampler.playString(s+1,note+capos.value[guitar],{when,fingers:true,velocity:ornament?velocity*.78:velocity,guitar})
+            if(ringing[s]!>=slot)return
+            const {points,through}=phrase(guitar,slot*6+s,first+length,i=>{
+              const measure=Math.floor(i/width)
+              const shift=fullHouLai.value && (guitar===0 || patterns.value[measure]?.tab)
+                ? houLaiDelay(measure,i%width,guitar) : 0
+              return timeAt(next+i-slot)+shift*interval
+            })
+            ringing[s]=through
+            sampler.playString(s+1,note+capos.value[guitar],{when,fingers:true,velocity,guitar,pitch:points})
           }
         })
       }
@@ -1012,4 +1102,8 @@ dialog h2{margin:0}
 @container(max-width:500px){
   .fine .sweeps{left:21px}
 }
+.length select{font-size:12px;padding:5px 7px}
+.pill .tech{position:absolute;left:80%;top:-6px;z-index:3;pointer-events:none;background:#543493;color:#fff;
+  font:700 10px/13px system-ui;letter-spacing:0;min-width:13px;border-radius:6px;padding:0 2px}
+.string .pill:has(.tech){z-index:1}
 </style>
