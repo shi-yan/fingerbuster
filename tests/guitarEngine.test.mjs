@@ -235,3 +235,12 @@ test('holds respect new attacks, rests, independent strings and the song boundar
   assert.equal(holds.limitLength(track,8,1,12,false),4)
   assert.deepEqual(holds.indexHolds(track,8,{3:2},false),{})
 })
+
+test('A12 shifts the vertical melody down one fret on the same strings with capo 2 backing', () => {
+  const a = road.ordinaryRoad('verticalA')
+  const bb = road.ordinaryRoad('custom')
+  assert.deepEqual(a.capos, [0, 2])
+  assert.deepEqual(a.patterns, bb.patterns)
+  assert.deepEqual(a.bars, bb.bars.map(bar => bar.map(row =>
+    row.map(fret => fret === null || fret === -1 ? fret : fret - 1))))
+})

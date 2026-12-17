@@ -15,6 +15,7 @@
       </div>
       <select class="preset" aria-label="Preset" @change="choosePreset($event.target as HTMLSelectElement)">
         <option value="">Presets</option>
+        <option value="roadA">平凡之路 · A · Do A12</option>
         <option value="roadCustom">平凡之路 · B♭ · Do A13</option>
         <option value="roadPosition">平凡之路 · 12th position · Original pitches</option>
         <option value="road">平凡之路 · 朴树 · Full song</option>
@@ -477,6 +478,7 @@ function choosePreset(input:HTMLSelectElement){
   const preset=input.value
   input.value=''
   if(preset==='road' || preset==='picking' || preset==='excerpt')openPiece(preset)
+  else if(preset==='roadA')openPiece('road','verticalA')
   else if(preset==='roadCustom')openPiece('road','custom')
   else if(preset==='roadPosition')openPiece('road','position12')
   else if(preset==='duet')openPiece('picking','duet')
@@ -506,7 +508,7 @@ function loadPiece(source:Piece|Piece['kind'],variant:RoadFingering|'duet'='shee
   }else if(source==='road'){
     const fingering=variant==='duet'?'sheet':variant
     const road=ordinaryRoad(fingering)
-    title.value='平凡之路 · '+{sheet:'朴树 · Full song',custom:'B♭ · Do A13',position12:'12th position'}[fingering]
+    title.value='平凡之路 · '+{sheet:'朴树 · Full song',custom:'B♭ · Do A13',verticalA:'A · Do A12',position12:'12th position'}[fingering]
     capos.value=road.capos
     both.value=true
     tracks.value[0]=road.bars

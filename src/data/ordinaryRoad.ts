@@ -86,15 +86,16 @@ const position12:Fingering={
   1:[5,12], 2:[5,14], 3:[4,11], 4:[4,12], 5:[4,14], 6:[3,11], 7:[3,13],
   A:[3,14], B:[2,12], C:[2,14], D:[2,15], E:[1,12], F:[1,14],
 }
-const fingerings={
-  sheet,
-  position12,
-  // B-flat major scale chart, absolute frets with no melody capo.
-  custom:{
-    1:[5,13], 2:[4,10], 3:[4,12], 4:[4,13], 5:[4,15], 6:[3,12], 7:[3,14],
-    A:[3,15], B:[2,13], C:[2,15], D:[1,11], E:[1,13], F:[1,15],
-  } satisfies Fingering,
+// Preserve the same string choices when transposing the vertical chart.
+const custom:Fingering={
+  1:[5,13], 2:[4,10], 3:[4,12], 4:[4,13], 5:[4,15], 6:[3,12], 7:[3,14],
+  A:[3,15], B:[2,13], C:[2,15], D:[1,11], E:[1,13], F:[1,15],
 }
+const verticalA:Fingering={}
+for(const [degree,[string,fret]] of Object.entries(custom)){
+  verticalA[degree]=[string,fret-1]
+}
+const fingerings={sheet,position12,custom,verticalA}
 export type RoadFingering=keyof typeof fingerings
 function melodyBar(line:string,degrees:Fingering){
   const bar=Array.from({length:6},()=>Array<number|null>(16).fill(null))
