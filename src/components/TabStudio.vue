@@ -73,7 +73,7 @@
               @input="changePattern(b,($event.target as HTMLInputElement).value)" />
             <span v-if="capos[1] && patterns[b]?.name">Sounds as {{sounding(patterns[b]!.name)}}{{patterns[b]?.second ? ' → '+sounding(patterns[b]!.second!) : ''}}{{patterns[b]?.third ? ' → '+sounding(patterns[b]!.third!) : ''}}</span>
             <span v-if="patterns[b]?.pinch || (!patterns[b]?.tab && patterns[b]?.pairs?.length)">1+2 pinch</span>
-            <span v-if="patterns[b]?.fill">+ tab fill</span>
+            <span v-if="patterns[b]?.fill">→ Tab fill</span>
             <button v-if="patterns[b]" :disabled="busy || recording" @click="clearPattern(b)">Clear</button>
           </div>
           <p v-if="g===1 && patternError(b)" role="alert">{{patternError(b)}}</p>

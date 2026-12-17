@@ -341,3 +341,15 @@ test('Faded duet and slide study share timing and have playable same-string link
     }
   }
 })
+
+test('平凡之路 labels the G half only, preserving the fill, explicit D chords and manual labels',()=>{
+  for(const variant of ['sheet','custom','verticalA','position12']){
+    const {patterns}=road.ordinaryRoad(variant)
+    const spans=(b,labels={})=>chordSpans(b,16,patterns[b],labels)
+    assert.deepEqual(spans(1),[{name:'G',start:0,end:8},{name:'',start:8,end:16}])
+    assert.deepEqual(patterns[1].fill,{4:4,5:0,6:2,7:0})
+    assert.equal(spans(1,{24:'D'})[1].name,'D')
+    assert.deepEqual(spans(53).map(s=>s.name),['G','D'])
+    for(const [b,p] of patterns.entries())if(p.fill)assert.equal(spans(b).at(-1).name,'')
+  }
+})
