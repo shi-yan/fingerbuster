@@ -15,7 +15,7 @@
       </div>
       <select class="preset" aria-label="Preset" @change="choosePreset($event.target as HTMLSelectElement)">
         <option value="">Presets</option>
-        <option value="roadCustom">平凡之路 · A12 D10 D12 G12</option>
+        <option value="roadCustom">平凡之路 · B♭ · Do A13</option>
         <option value="roadPosition">平凡之路 · 12th position · Original pitches</option>
         <option value="road">平凡之路 · 朴树 · Full song</option>
         <option value="duet">Duet · G → Em → C → D</option>
@@ -174,7 +174,9 @@ function setCapo(g:0|1,event:Event){
 }
 function sounding(name:string){
   const root=NOTE_NAMES.indexOf(name[0]!)
-  return NOTE_NAMES[(root+capos.value[1])%12]+name.slice(1)
+  const pitch=NOTE_NAMES[(root+capos.value[1])%12]!
+  const flats:Record<string,string>={'A#':'B♭','D#':'E♭'}
+  return (capos.value[1]===3 ? flats[pitch]??pitch : pitch)+name.slice(1)
 }
 function shapeFrets(name:string){
   const shape=chords.find(ch=>ch.name===name)!
@@ -392,8 +394,8 @@ function loadPiece(source:Piece|Piece['kind'],variant:RoadFingering|'duet'='shee
   }else if(source==='road'){
     const fingering=variant==='duet'?'sheet':variant
     const road=ordinaryRoad(fingering)
-    title.value='平凡之路 · '+{sheet:'朴树 · Full song',custom:'A12 D10 D12 G12',position12:'12th position'}[fingering]
-    capos.value=[fingering==='sheet'?2:0,2]
+    title.value='平凡之路 · '+{sheet:'朴树 · Full song',custom:'B♭ · Do A13',position12:'12th position'}[fingering]
+    capos.value=road.capos
     both.value=true
     tracks.value[0]=road.bars
     road.patterns.forEach((entry,b)=>patterns.value[b]=entry)

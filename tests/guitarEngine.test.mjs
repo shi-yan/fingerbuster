@@ -185,17 +185,24 @@ test('Ordinary Road unfolds the D.S., coda and three chorus passes', () => {
   assert.equal(bars[28][0][0], -1)
 })
 
-test('custom melody uses the four requested positions and the alternate preserves pitch', () => {
+test('B-flat chart transposes both guitars together and the original alternate preserves pitch', () => {
   const custom = road.ordinaryRoad('custom')
   const original = road.ordinaryRoad()
   const alternate = road.ordinaryRoad('position12')
   assert.deepEqual(custom.patterns, original.patterns)
-  const verse = custom.bars[4]
-  assert.deepEqual([verse[4][10], verse[3][12], verse[3][2], verse[2][6]], [12,10,12,12])
+  assert.deepEqual(custom.capos, [0,3])
+  assert.deepEqual(original.capos, [2,2])
+  const positions = new Set()
+  for (const bar of custom.bars) bar.forEach((row, s) => {
+    for (const fret of row) if (fret !== null && fret >= 0) positions.add('eBGDAE'[s] + fret)
+  })
+  assert.deepEqual(positions, new Set(['A13','D10','D12','D13','D15','G12','G14',
+    'G15','B13','B15','e11','e13','e15']))
   const pitches = (bars, capo) => bars.map(bar => bar[0].map((_, c) => {
     const string = bar.findIndex(row => row[c] !== null)
     if (string < 0 || bar[string][c] < 0) return null
     return [64,59,55,50,45,40][string] + bar[string][c] + capo
   }))
   assert.deepEqual(pitches(alternate.bars, 0), pitches(original.bars, 2))
+  assert.deepEqual(pitches(custom.bars, custom.capos[0]), pitches(original.bars, original.capos[0]+1))
 })

@@ -89,7 +89,11 @@ const position12:Fingering={
 const fingerings={
   sheet,
   position12,
-  custom:{...position12,2:[4,10],3:[4,12],6:[3,12]} satisfies Fingering,
+  // B-flat major scale chart, absolute frets with no melody capo.
+  custom:{
+    1:[5,13], 2:[4,10], 3:[4,12], 4:[4,13], 5:[4,15], 6:[3,12], 7:[3,14],
+    A:[3,15], B:[2,13], C:[2,15], D:[1,11], E:[1,13], F:[1,15],
+  } satisfies Fingering,
 }
 export type RoadFingering=keyof typeof fingerings
 function melodyBar(line:string,degrees:Fingering){
@@ -118,6 +122,8 @@ function accompaniment(style:RoadStyle,b:number){
 
 export function ordinaryRoad(fingering:RoadFingering='sheet'){
   return {
+    // The backing uses G shapes. Capo 3 gives B-flat, capo 2 gives A.
+    capos:[fingering==='sheet'?2:0,fingering==='custom'?3:2] as [number,number],
     bars:sections.flatMap(([,lines])=>lines.map(line=>melodyBar(line,fingerings[fingering]))),
     patterns:sections.flatMap(([,lines,style])=>lines.map((_,b)=>accompaniment(style,b))),
   }
