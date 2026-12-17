@@ -13,6 +13,13 @@
           :disabled="recording && part!==g" @click="showPart(g)">{{names[g]}}</button>
         <button :aria-pressed="both" @click="both=true">Both</button>
       </div>
+      <select class="preset" aria-label="Preset" @change="choosePreset($event.target as HTMLSelectElement)">
+        <option value="">Presets</option>
+        <option value="road">平凡之路 · 朴树 · Page 1</option>
+        <option value="duet">Duet · G → Em → C → D</option>
+        <option value="excerpt">Fingerstyle · 17–26</option>
+        <option value="picking">G → Em → C → D · 3×</option>
+      </select>
       <button @click="save" :disabled="!title.trim() || !!invalid">Save</button>
       <button @click="openLibrary">Load</button>
       <button @click="openPiece('blank')">＋ New</button>
@@ -21,6 +28,10 @@
       <button class="play" @click="busy ? stop() : play()" :disabled="recording || !!invalid">{{busy ? '■ Stop' : '▶ Play'}}</button>
       <button :aria-pressed="loop" @click="loop=!loop" :disabled="recording">↻ Loop</button>
       <label>♩ {{tempo}} BPM <input aria-label="Tempo" type="range" min="40" max="220" v-model.number="tempo" :disabled="busy" @input="dirty=true"></label>
+      <label>Meter <select aria-label="Time signature" :value="meter" :disabled="busy || recording || invalid"
+        @change="changeMeter($event.target as HTMLSelectElement)">
+        <option v-for="signature in meters" :key="signature">{{signature}}</option>
+      </select></label>
       <span class="grow" role="status">{{draftError || error || (sampler.isLoading.value ? 'Loading guitar…' : message || (dirty ? 'Draft saved locally' : ''))}}</span>
       <button @click="resetDraft" :disabled="!dirty && !draftError">Reset</button>
       <button v-if="!recording" @click="undo" :disabled="!history.length">↶ Undo</button>
@@ -33,7 +44,7 @@
         </select></label>
         <button :aria-pressed="muted[g]" :disabled="busy" @click="muted[g]=!muted[g]">{{muted[g]?'Unmute':'Mute'}}</button>
       </div>
-      <div class="score" :style="{'--steps':steps}">
+      <div class="score" :class="{fine:steps>10}" :style="{'--steps':steps}">
         <article v-for="b in visible" :key="b" :class="{chosen:part===g && sel.b===b}">
           <div v-if="g===1" class="line">
             <select :aria-label="'Chord for bar '+(firstBar+b)" :value="patterns[b]?.name || ''"
@@ -41,14 +52,21 @@
               <option value="" disabled>Chord</option>
               <option v-for="shape in chords" :key="shape.name" :value="shape.name">{{shape.name}}</option>
             </select>
+            <template v-if="patterns[b]?.second">
+              → <select :aria-label="'Beat 3 chord for bar '+(firstBar+b)" :value="patterns[b]?.second"
+                :disabled="busy || recording" @change="chooseShape(b,$event.target as HTMLSelectElement,true)">
+                <option v-for="shape in chords" :key="shape.name" :value="shape.name">{{shape.name}}</option>
+              </select>
+            </template>
             <input :aria-label="'Pattern for bar '+(firstBar+b)" :value="patterns[b]?.pattern ?? ''"
               :disabled="busy || recording || !patterns[b]" maxlength="32" placeholder="Picking pattern"
               @input="changePattern(b,($event.target as HTMLInputElement).value)" />
-            <span v-if="capos[1] && patterns[b]?.name">Sounds as {{sounding(patterns[b]!.name)}}</span>
+            <span v-if="capos[1] && patterns[b]?.name">Sounds as {{sounding(patterns[b]!.name)}}{{patterns[b]?.second ? ' → '+sounding(patterns[b]!.second!) : ''}}</span>
+            <span v-if="patterns[b]?.fill">+ tab fill</span>
             <button v-if="patterns[b]" :disabled="busy || recording" @click="clearPattern(b)">Clear</button>
           </div>
           <p v-if="g===1 && patternError(b)" role="alert">{{patternError(b)}}</p>
-          <div class="ruler"><strong>{{firstBar+b}}</strong><span v-for="v in steps" :key="v">{{v%2 ? (v+1)/2 : '+'}}</span></div>
+          <div class="ruler"><strong>{{firstBar+b}}</strong><span v-for="v in steps" :key="v">{{countLabel(v-1)}}</span></div>
         <div class="string" v-for="(row,s) in tracks[g][b]" :key="s" :style="{'--weight':(1+s*.24)+'px'}">
           <strong>{{'eBGDAE'[s]}}</strong>
           <button v-for="(f,c) in row" :key="c" :data-tab-slot="g*totalSteps+b*steps+c"
@@ -67,7 +85,7 @@
       <b>{{firstBar+page}}<template v-if="visible.length>1">–{{firstBar+page+visible.length-1}}</template> / {{firstBar+bars.length-1}}</b>
       <button aria-label="Next bars" :disabled="invalid || page+pageSize>=bars.length || busy || recording" @click="select(page+pageSize,0,0,false)">›</button>
       <button @click="addBar" :disabled="invalid || busy || recording">＋ Bar</button>
-      <span class="grow">{{steps===8?'4/4 · Eighth notes':'3/8 · Sixteenth notes'}}</span>
+      <span class="grow">{{meter}} · {{division===8?'Eighth notes':'Sixteenth notes'}}</span>
       <button @click="erase" :disabled="(fret===null && !rowRest(sel.b,sel.c)) || recording">Erase</button>
       <button @click="play(sel.b)" :disabled="busy || recording">▶ Bar {{sel.b+firstBar}}</button>
     </div>
@@ -76,8 +94,8 @@
         <button v-if="recording" @click="undo" :disabled="!history.length">↶ Undo</button>
         <button v-else aria-pressed="true" @click="finishRecording">✥ Drag</button>
         <button class="rec" :aria-pressed="recording" @click="toggleRecording">{{recording?'■ Stop recording':'● Record'}}</button>
-        <button @click="rest(1)" :disabled="busy">{{steps===8?'Rest ½ beat':'Rest 1/16'}}</button>
-        <button @click="rest(2)" :disabled="busy">{{steps===8?'Rest 1 beat':'Rest 1/8'}}</button>
+        <button @click="rest(1)" :disabled="busy">{{division===8?'Rest 1/8':'Rest 1/16'}}</button>
+        <button @click="rest(2)" :disabled="busy">{{division===8?'Rest 1/4':'Rest 1/8'}}</button>
         <b>{{names[part]}} · Bar {{firstBar+sel.b}} · Step {{sel.c+1}}</b>
         <span>{{advance?'Next step starts a new bar.':recording?'Each click replaces one step.':'Drag a fret to a beat. Click to listen.'}}</span>
       </div>
@@ -102,15 +120,18 @@ import {ref, computed, onUnmounted, watch} from 'vue'
 import {NOTE_NAMES} from '../utils/noteNames'
 import TabNeck from './TabNeck.vue'
 import chords from '../data/chords.json'
+import {ordinaryRoad} from '../data/ordinaryRoad'
 import test from '../data/pickingTest.json'
 import sheet from '../data/imagestg.json'
 import {useGuitarSampler} from '../composables/useGuitarSampler'
 
 type Bar = (number|null)[][]
-type Pattern = {name:string;pattern:string}
+type Pattern = {name:string;pattern:string;second?:string;fill?:Record<number,number>}
 type Patterns = Record<number,Pattern>
 type Capos = [number,number]
-type Piece = {capos?:Capos;backing?:Bar[];patterns?:Patterns;capo?:number;changes?:Record<number,string>;id:string;title:string;bars:Bar[];tempo:number;kind:'blank'|'picking'|'excerpt'}
+const meters=['2/4','3/4','4/4','3/8','6/8'] as const
+type Meter=typeof meters[number]
+type Piece = {meter?:Meter;capos?:Capos;backing?:Bar[];patterns?:Patterns;capo?:number;changes?:Record<number,string>;id:string;title:string;bars:Bar[];tempo:number;kind:'blank'|'picking'|'excerpt'|'road'}
 type Position = {b:number;s:number;c:number}
 const sampler=useGuitarSampler()
 const blank=(width:number):Bar=>Array.from({length:6},()=>Array(width).fill(null))
@@ -153,14 +174,34 @@ function shapeFrets(name:string){
     return note && typeof note==='object' && 'play' in note && note.play ? note.fret : null
   })
 }
+// Fingerpicking digits stay on eighth notes even with a sixteenth-note melody.
+const pickingSteps=computed(()=>kind.value==='road' ? steps.value/2 : steps.value)
+function chordAt(entry:Pattern,i:number){
+  return entry.second && i>=4 ? entry.second : entry.name
+}
 function patternError(b:number){
   const entry=patterns.value[b]
   if(!entry)return ''
-  if(entry.pattern.length!==steps.value || /[^1-6-]/.test(entry.pattern))
-    return 'Enter '+steps.value+' strings (1–6) or dashes.'
-  const frets=shapeFrets(entry.name)
-  const muted=Array.from(entry.pattern).find(ch=>ch!=='-' && frets[Number(ch)-1]===null)
-  return muted ? entry.name+' mutes string '+muted+'. Choose another string.' : ''
+  if(entry.pattern.length!==pickingSteps.value || /[^1-6-]/.test(entry.pattern))
+    return 'Enter '+pickingSteps.value+' strings (1–6) or dashes.'
+  for(const [i,digit] of Array.from(entry.pattern).entries()){
+    const name=chordAt(entry,i)
+    if(digit!=='-' && shapeFrets(name)[Number(digit)-1]===null)
+      return name+' mutes string '+digit+'. Choose another string.'
+  }
+  return ''
+}
+function pickingBar(entry:Pattern){
+  const bar=blank(steps.value)
+  Array.from(entry.pattern).forEach((digit,i)=>{
+    const c=i*steps.value/pickingSteps.value
+    if(digit==='-')bar[0]![c]=-1
+    else{
+      const s=Number(digit)-1
+      bar[s]![c]=entry.fill?.[i] ?? shapeFrets(chordAt(entry,i))[s]!
+    }
+  })
+  return bar
 }
 const invalid=computed(()=>Object.keys(patterns.value).some(b=>patternError(Number(b))))
 function applyPattern(b:number,entry:Pattern){
@@ -168,28 +209,25 @@ function applyPattern(b:number,entry:Pattern){
   part.value=1
   patterns.value[b]=entry
   select(b,0,0,false)
-  if(patternError(b))return
-  const frets=shapeFrets(entry.name)
-  const bar=blank(steps.value)
-  Array.from(entry.pattern).forEach((digit,c)=>{
-    if(digit==='-')bar[0]![c]=-1
-    else bar[Number(digit)-1]![c]=frets[Number(digit)-1]!
-  })
-  bars.value[b]=bar
+  if(!patternError(b))bars.value[b]=pickingBar(entry)
 }
-function chooseShape(b:number,input:HTMLSelectElement){
+function chooseShape(b:number,input:HTMLSelectElement,second=false){
   const name=input.value
-  if(!patterns.value[b] && tracks.value[1][b]!.some(row=>row.some(f=>f!==null)) &&
+  const previous=patterns.value[b]
+  if(!previous && tracks.value[1][b]!.some(row=>row.some(f=>f!==null)) &&
     !confirm('Replace the accompaniment in this bar with a picking pattern?')){
     input.value=''
     return
   }
   const bass=6-shapeFrets(name).reverse().findIndex(f=>f!==null)
-  const pattern=patterns.value[b]?.pattern ?? (String(bass)+(name==='G'?'4231323':'3231323')).slice(0,steps.value)
-  applyPattern(b,{name,pattern})
+  const defaultPattern=String(bass)+(name==='G'?'4231323':'3231323')
+  const pattern=previous?.pattern ?? defaultPattern.repeat(Math.ceil(pickingSteps.value/8)).slice(0,pickingSteps.value)
+  applyPattern(b,second ? {...previous!,second:name} : {name,pattern,second:previous?.second})
 }
 function changePattern(b:number,text:string){
-  applyPattern(b,{name:patterns.value[b]!.name,pattern:text.replace(/\s/g,'')})
+  const entry=patterns.value[b]!
+  const pattern=text.replace(/\s/g,'')
+  applyPattern(b,{...entry,pattern,fill:pattern===entry.pattern ? entry.fill : undefined})
 }
 function clearPattern(b:number){
   remember()
@@ -197,16 +235,55 @@ function clearPattern(b:number){
   tracks.value[1][b]=blank(steps.value)
 }
 const kind=ref<Piece['kind']>('blank')
-const steps=computed(()=>kind.value==='excerpt'?6:8)
+const meter=ref<Meter>('4/4')
+const defaultMeter=(k:Piece['kind']):Meter=>k==='excerpt'?'3/8':'4/4'
+const resolution=(k:Piece['kind'])=>k==='road' || k==='excerpt' ? 16 : 8
+const division=computed(()=>resolution(kind.value))
+function gridWidth(k:Piece['kind'],signature=defaultMeter(k)){
+  const [beats,unit]=signature.split('/')
+  return Number(beats)*resolution(k)/Number(unit)
+}
+const steps=computed(()=>gridWidth(kind.value,meter.value))
+function countLabel(column:number){
+  const perBeat=division.value/Number(meter.value.split('/')[1])
+  const offset=column%perBeat
+  if(!offset)return column/perBeat+1
+  return perBeat===4 ? ['','e','+','a'][offset] : '+'
+}
+function changeMeter(input:HTMLSelectElement){
+  const next=input.value as Meter
+  const oldWidth=steps.value,width=gridWidth(kind.value,next)
+  const regroup=width!==oldWidth && tracks.value.some(track=>
+    track.some(bar=>bar.some(row=>row.some(f=>f!==null))))
+  if(regroup && !confirm('Regroup both guitars into '+next+' bars? Notes and rests keep their timing. Chord patterns become individual tab notes.')){
+    input.value=meter.value
+    return
+  }
+  remember()
+  meter.value=next
+  if(width===oldWidth)return
+  const slot=sel.value.b*oldWidth+sel.value.c
+  const count=regroup ? Math.ceil(bars.value.length*oldWidth/width) : bars.value.length
+  for(const g of guitars){
+    const source=tracks.value[g]
+    tracks.value[g]=Array.from({length:count},(_,b)=>blank(width).map((row,s)=>row.map((_,c)=>{
+      const i=b*width+c
+      return source[Math.floor(i/oldWidth)]?.[s]?.[i%oldWidth] ?? null
+    })))
+  }
+  patterns.value={}
+  sel.value={b:Math.min(count-1,Math.floor(slot/width)),s:sel.value.s,c:slot%width}
+  advance.value=false
+}
 const firstBar=computed(()=>kind.value==='excerpt'?17:1)
 const sel=ref<Position>({b:0,s:0,c:0})
 // A -1 in the top row is an explicit rest. Empty columns let strings ring.
 function rowRest(b:number,c:number,g=part.value){return tracks.value[g][b]?.[0]?.[c]===-1}
-const history=ref<Array<{capos:Capos;patterns:Patterns;pos:Position;part:0|1;before:[Bar[],Bar[]];advance:boolean}>>([])
+const history=ref<Array<{meter:Meter;capos:Capos;patterns:Patterns;pos:Position;part:0|1;before:[Bar[],Bar[]];advance:boolean}>>([])
 const advance=ref(false)
 const copyBars=(track:Bar[])=>track.map(bar=>bar.map(row=>row.slice()))
 function remember(){
-  history.value.push({capos:[...capos.value],patterns:{...patterns.value},pos:sel.value,part:part.value,before:[copyBars(tracks.value[0]),copyBars(tracks.value[1])],advance:advance.value})
+  history.value.push({meter:meter.value,capos:[...capos.value],patterns:{...patterns.value},pos:sel.value,part:part.value,before:[copyBars(tracks.value[0]),copyBars(tracks.value[1])],advance:advance.value})
   if(history.value.length>100)history.value.shift()
   dirty.value=true
   message.value=''
@@ -215,11 +292,11 @@ const fret=computed(()=>bars.value[sel.value.b]?.[sel.value.s]?.[sel.value.c] ??
 const tempo=ref(75), loop=ref(false), active=ref(-1), busy=ref(false), error=ref('')
 const recording=ref(false),hoverSlot=ref<number|null>(null),hoverString=ref(0)
 const focusSlot=computed(()=>active.value>=0?active.value:sel.value.b*steps.value+sel.value.c)
-const compact=window.matchMedia('(max-width: 700px)')
-const pageSize=ref(compact.matches?1:2)
-function resize(){pageSize.value=compact.matches?1:2}
-compact.addEventListener('change',resize)
-onUnmounted(()=>compact.removeEventListener('change',resize))
+const viewport=ref(window.innerWidth)
+const pageSize=computed(()=>viewport.value<=700 || (steps.value>10 && viewport.value<1050) ? 1 : 2)
+function resize(){viewport.value=window.innerWidth}
+window.addEventListener('resize',resize)
+onUnmounted(()=>window.removeEventListener('resize',resize))
 const page=computed(()=>Math.floor(focusSlot.value/(steps.value*pageSize.value))*pageSize.value)
 const visible=computed(()=>Array.from({length:pageSize.value},(_,i)=>page.value+i).filter(b=>b<bars.value.length))
 const shownNotes=computed(()=>bars.value[Math.floor(focusSlot.value/steps.value)]!.map(row=>row[focusSlot.value%steps.value]??null))
@@ -230,7 +307,7 @@ function read():Piece[]{
   return JSON.parse(localStorage.getItem(key)??'[]')
 }
 function currentPiece():Piece{
-  return {capos:capos.value,patterns:patterns.value,id:id.value,title:title.value,bars:tracks.value[0],
+  return {meter:meter.value,capos:capos.value,patterns:patterns.value,id:id.value,title:title.value,bars:tracks.value[0],
     backing:tracks.value[1],tempo:tempo.value,kind:kind.value}
 }
 function save(){
@@ -254,6 +331,12 @@ function openLibrary(){
   try{saved.value=read();library.value?.showModal()}
   catch{error.value='Unable to read browser storage.'}
 }
+function choosePreset(input:HTMLSelectElement){
+  const preset=input.value
+  input.value=''
+  if(preset==='road' || preset==='picking' || preset==='excerpt')openPiece(preset)
+  else if(preset==='duet')openPiece('picking',true)
+}
 function openPiece(source:Piece|Piece['kind'],duet=false){
   if(dirty.value && !confirm('Discard the current draft and switch tabs?'))return
   loadPiece(source,duet)
@@ -264,6 +347,7 @@ function loadPiece(source:Piece|Piece['kind'],duet=false){
   finishRecording()
   history.value=[]
   kind.value=typeof source==='string'?source:source.kind
+  meter.value=typeof source==='string'?defaultMeter(source):source.meter??defaultMeter(source.kind)
   id.value=''
   capos.value=typeof source==='string' ? [0,0] : source.capos ?? [source.capo??0,source.capo??0]
   patterns.value=typeof source==='string'?{}:{...source.patterns}
@@ -275,6 +359,13 @@ function loadPiece(source:Piece|Piece['kind'],duet=false){
     title.value=source.title
     id.value=source.id
     tempo.value=source.tempo
+  }else if(source==='road'){
+    const road=ordinaryRoad()
+    title.value='平凡之路 · 朴树 · Page 1'
+    capos.value=[2,2]
+    both.value=true
+    tracks.value[0]=road.bars
+    road.patterns.forEach((entry,b)=>patterns.value[b]=entry)
   }else if(source==='excerpt'){
     title.value='Fingerstyle · 17–26'
     tracks.value[0]=sheet.map(bar=>bar.map(row=>Array.from(row,ch=>ch==='-'?null:Number(ch))))
@@ -310,7 +401,8 @@ function loadPiece(source:Piece|Piece['kind'],duet=false){
     })
   }
   // Older drafts stored generated picking bars in the only available staff.
-  const backing=typeof source==='string'?undefined:source.backing
+  const backing=source==='road' ? tracks.value[0].map((_,b)=>pickingBar(patterns.value[b]!))
+    : typeof source==='string'?undefined:source.backing
   tracks.value[1]=backing ?? tracks.value[0].map((bar,b)=>{
     if(!patterns.value[b])return blank(steps.value)
     tracks.value[0][b]=blank(steps.value)
@@ -397,6 +489,7 @@ function undo(){
   const entry=history.value.pop()
   if(!entry)return
   stop()
+  meter.value=entry.meter
   patterns.value=entry.patterns
   part.value=entry.part
   capos.value=entry.capos
@@ -446,7 +539,7 @@ async function play(bar?:number){
   if(invalid.value || !await prepare(true))return
   const width=steps.value
   const first=(bar??0)*width, length=bar===undefined ? bars.value.length*width : width
-  const interval=(kind.value==='excerpt' ? 15 : 30)/tempo.value, start=sampler.currentTime()+.08
+  const interval=(240/division.value)/tempo.value, start=sampler.currentTime()+.08
   let next=0
   let end=loop.value ? Infinity : length
   function tick(){
@@ -465,7 +558,10 @@ async function play(bar?:number){
       const b=Math.floor(slot/width), c=slot%width
       for(const guitar of guitars){
         if(muted.value[guitar])continue
-        const boundary=guitar===1 ? c===0 && next>0 : kind.value==='excerpt' && slot===48
+        const boundary=guitar===1
+          ? (c===0 && next>0) || (c===8 && patterns.value[b]?.second)
+          : (kind.value==='excerpt' && slot===48) ||
+            (kind.value==='road' && tracks.value[0][b]!.some(row=>(row[c]??-1)>=0))
         if(rowRest(b,c,guitar) || boundary || (next>0 && next%length===0)){
           for(let s=1;s<=6;s++)sampler.muteString(s,when,guitar)
         }
@@ -508,7 +604,7 @@ function restoreDraft(){
     if(!raw)return
     const draft:Draft=JSON.parse(raw)
     const {piece,pos}=draft
-    const width=piece.kind==='excerpt'?6:8
+    const width=gridWidth(piece.kind,piece.meter)
     if(!piece.bars.length || piece.backing?.length!==piece.bars.length ||
        ![piece.bars,piece.backing].every(track=>track.every(bar=>bar.length===6 && bar.every(row=>row.length===width))) ||
        !guitars.includes(draft.part) || !piece.bars[pos.b]?.[pos.s] || pos.c<0 || pos.c>=width)
@@ -579,6 +675,7 @@ article.current{border-color:#744be3;background:#faf7ff}
 .title{background:transparent;color:#fff;border:none;width:100%;font:bold 21px system-ui;padding:0}
 header .grow{min-width:210px}
 .strip label{display:flex;gap:8px;align-items:center;font-weight:bold}
+.strip select{padding:5px 8px}
 .strip input{accent-color:#744be3}
 .strip{padding:12px 18px}
 .strip button[aria-pressed=true],.mode button[aria-pressed=true]{background:#6741cd;color:white}
@@ -651,5 +748,14 @@ dialog h2{margin:0}
   .line{gap:4px}
   .line input{width:120px;letter-spacing:.08em}
   .strip input{width:55px}
+}
+.preset{background:#413958;color:white;border-color:#746c87;width:104px}
+.fine .string button:nth-of-type(4n+1){border-left:1px solid #bdb1d7}
+.fine .line{min-height:34px}
+@media(max-width:1049px){.score.fine{grid-template-columns:1fr}}
+@container(max-width:500px){
+  .preset{width:78px;font-size:12px;padding:6px 3px}
+  .fine .string,.fine .ruler{grid-template-columns:21px repeat(var(--steps),minmax(0,1fr))}
+  .track .fine .string span,.track .fine .string i{width:16px;height:18px;font-size:11px}
 }
 </style>
