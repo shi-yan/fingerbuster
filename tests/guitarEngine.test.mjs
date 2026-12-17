@@ -206,3 +206,32 @@ test('B-flat chart transposes both guitars together and the original alternate p
   assert.deepEqual(pitches(alternate.bars, 0), pitches(original.bars, 2))
   assert.deepEqual(pitches(custom.bars, custom.capos[0]), pitches(original.bars, original.capos[0]+1))
 })
+
+const holds = await import(moduleUrl(await readFile(new URL('../src/data/tabHolds.ts', import.meta.url), 'utf8')))
+test('the tied Mi in bars 5–6 spans five sixteenths without a second attack', () => {
+  const { bars } = road.ordinaryRoad('custom')
+  const lengths = holds.melodyLengths(bars,16)
+  const spans = holds.indexHolds(bars,16,lengths,true)
+  const key = 79*6+3
+  assert.equal(lengths[key],5)
+  assert.deepEqual(spans[key],{start:79,end:83,fret:12})
+  for (let i=0;i<4;i++){
+    assert.equal(bars[5][3][i],null)
+    assert.equal(spans[key+(i+1)*6],spans[key])
+  }
+  assert.equal(spans[key+30],undefined)
+  assert.equal(holds.limitLength(bars,16,key,10,true),5)
+})
+
+test('holds respect new attacks, rests, independent strings and the song boundary', () => {
+  const track = [Array.from({length:6},()=>Array(8).fill(null))]
+  track[0][1][0]=0
+  track[0][2][2]=3
+  track[0][1][5]=1
+  assert.equal(holds.limitLength(track,8,1,12,true),2)
+  assert.equal(holds.limitLength(track,8,1,12,false),5)
+  assert.equal(holds.limitLength(track,8,31,12,false),3)
+  track[0][0][4]=-1
+  assert.equal(holds.limitLength(track,8,1,12,false),4)
+  assert.deepEqual(holds.indexHolds(track,8,{3:2},false),{})
+})

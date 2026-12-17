@@ -60,7 +60,7 @@
                 <option v-for="shape in chords" :key="shape.name" :value="shape.name">{{shape.name}}</option>
               </select>
             </template>
-            <span v-if="patterns[b]?.strum" title="Bass strokes, full downstroke and treble upstroke">↓ ↓ ↓ ↓↑ · ↓ ↓ ↓ ↓↑</span>
+            <span v-if="patterns[b]?.strum" title="Read from the first string struck to the last">↗ Down · ↘ Up</span>
             <input v-else :aria-label="'Pattern for bar '+(firstBar+b)" :value="patterns[b]?.pattern ?? ''"
               :disabled="busy || recording || !patterns[b]" maxlength="32" placeholder="Picking pattern"
               @input="changePattern(b,($event.target as HTMLInputElement).value)" />
@@ -71,15 +71,33 @@
           </div>
           <p v-if="g===1 && patternError(b)" role="alert">{{patternError(b)}}</p>
           <div class="ruler"><strong>{{firstBar+b}}</strong><span v-for="v in steps" :key="v">{{countLabel(v-1)}}</span></div>
+        <div class="staff" :class="{swept:g===1 && patterns[b]?.strum}">
+          <div v-if="g===1 && patterns[b]?.strum" class="sweeps" aria-hidden="true">
+            <div v-for="(sweep,c) in sweeps[b]" :key="c" :class="{playing:active===b*steps+c}">
+              <svg v-if="sweep" :class="{reverse:sweep.up}" :style="{top:sweep.first*24+'px',height:(sweep.last-sweep.first+1)*24+'px'}"
+                :viewBox="'-12 0 24 '+(sweep.last-sweep.first+1)*24" preserveAspectRatio="none">
+                <path :d="'M -6 '+((sweep.last-sweep.first+1)*24-12)+' L 6 8'" />
+                <path class="tip" d="M 0 9 L 7 0 L 11 11 Z"/>
+              </svg>
+            </div>
+          </div>
         <div class="string" v-for="(row,s) in tracks[g][b]" :key="s" :style="{'--weight':(1+s*.24)+'px'}">
           <strong>{{'eBGDAE'[s]}}</strong>
           <button v-for="(f,c) in row" :key="c" :data-tab-slot="g*totalSteps+b*steps+c"
-            :class="{hit:active===b*steps+c,selected:g===part && sel.b===b && sel.s===s && sel.c===c,
+            :style="g===1 && sweeps[b]?.[c] ? sweepStyle(b,c,s) : undefined"
+            :title="g===1 && f!=null && sweeps[b]?.[c] ? (sweeps[b]![c]!.up?'Upstroke · treble to bass':'Downstroke · bass to treble') : undefined"
+            :class="{...noteClasses(g,s,b*steps+c),hit:active===b*steps+c,
               cursor:g===part && recording && sel.b===b && sel.c===c, drop:hoverSlot===g*totalSteps+b*steps+c && hoverString===s}"
-            :aria-label="names[g]+', bar '+(b+firstBar)+', step '+(c+1)+', string '+(s+1)+', '+(rowRest(b,c,g)?'rest':f===null?'empty':'fret '+f)"
-            @click="part=g;select(b,s,c)">
-            <span class="rest" v-if="f===-1">R</span><span v-else-if="f!==null">{{f}}</span><i v-else>+</i>
+            :aria-label="names[g]+', bar '+(b+firstBar)+', step '+(c+1)+', string '+(s+1)+', '+(rowRest(b,c,g)?'rest':f===null?(spanAt(g,s,b*steps+c)?'sustain':'empty'):'fret '+f)"
+            @click="selectNote(g,b,s,c)"
+            @keydown.shift.right.prevent="selectNote(g,b,s,c);setLength(duration+1)"
+            @keydown.shift.left.prevent="selectNote(g,b,s,c);setLength(duration-1)">
+            <span class="rest" v-if="f===-1">R</span><span v-else-if="f!==null || spanAt(g,s,b*steps+c)" class="pill">{{f ?? (c===0 ? spanAt(g,s,b*steps+c)?.fret : null)}}
+              <em v-if="!busy && !recording && !(g===1 && patterns[b]?.strum) && (spanAt(g,s,b*steps+c)?.end ?? b*steps+c)===b*steps+c"
+                class="grip" title="Drag to change duration" @pointerdown.stop.prevent="beginLength($event,g,s,b*steps+c)" @click.stop></em>
+            </span><i v-else>+</i>
           </button>
+        </div>
         </div>
         </article>
       </div>
@@ -95,6 +113,11 @@
       <button v-if="fullRoad" :disabled="busy || recording || invalid" @click="play(undefined,sel.b)">▶ From {{sel.b+1}}</button>
       <button @click="addBar" :disabled="invalid || busy || recording">＋ Bar</button>
       <span class="grow">{{meter}} · {{division===8?'Eighth notes':'Sixteenth notes'}}</span>
+      <div class="length" v-if="!recording && fret!==null && fret>=0 && !(part===1 && patterns[sel.b]?.strum)">
+        <button aria-label="Shorten note" :disabled="busy || duration<=1" @click="setLength(duration-1)">−</button>
+        <b>{{duration}}/{{division}}</b>
+        <button aria-label="Extend note" :disabled="busy || boundedLength(part,selectedKey,duration+1)<=duration" @click="setLength(duration+1)">+</button>
+      </div>
       <button @click="erase" :disabled="(fret===null && !rowRest(sel.b,sel.c)) || recording">Erase</button>
       <button @click="play(sel.b)" :disabled="busy || recording">▶ Bar {{sel.b+firstBar}}</button>
     </div>
@@ -129,6 +152,7 @@ import {ref, computed, onUnmounted, watch} from 'vue'
 import {NOTE_NAMES} from '../utils/noteNames'
 import TabNeck from './TabNeck.vue'
 import chords from '../data/chords.json'
+import {indexHolds,limitLength,melodyLengths,type Holds} from '../data/tabHolds'
 import {ordinaryRoad,roadLength,roadSections,type RoadFingering} from '../data/ordinaryRoad'
 import test from '../data/pickingTest.json'
 import sheet from '../data/imagestg.json'
@@ -140,7 +164,7 @@ type Patterns = Record<number,Pattern>
 type Capos = [number,number]
 const meters=['2/4','3/4','4/4','3/8','6/8'] as const
 type Meter=typeof meters[number]
-type Piece = {meter?:Meter;capos?:Capos;backing?:Bar[];patterns?:Patterns;capo?:number;changes?:Record<number,string>;id:string;title:string;bars:Bar[];tempo:number;kind:'blank'|'picking'|'excerpt'|'road'}
+type Piece = {holds?:Holds;meter?:Meter;capos?:Capos;backing?:Bar[];patterns?:Patterns;capo?:number;changes?:Record<number,string>;id:string;title:string;bars:Bar[];tempo:number;kind:'blank'|'picking'|'excerpt'|'road'}
 type Position = {b:number;s:number;c:number}
 const sampler=useGuitarSampler()
 const blank=(width:number):Bar=>Array.from({length:6},()=>Array(width).fill(null))
@@ -204,6 +228,20 @@ function patternError(b:number){
 }
 // Two bass strokes, a full sweep, then a quick down/up pair per half-bar.
 const strokes=['bass','','bass','','down','','down','up'] as const
+// Tab puts the low strings at the bottom, so a downstroke travels upward.
+const sweeps=computed(()=>tracks.value[1].map((bar,b)=>{
+  if(!patterns.value[b]?.strum)return null
+  return Array.from({length:steps.value},(_,c)=>{
+    if(!strokes[c%8])return null
+    const strings=bar.map((row,s)=>(row[c]??-1)>=0?s:-1).filter(s=>s>=0)
+    if(strings.length<2)return null
+    return {first:strings[0]!,last:strings[strings.length-1]!,up:strokes[c%8]==='up'}
+  })
+}))
+function sweepStyle(b:number,c:number,s:number){
+  const {first,last,up}=sweeps.value[b]![c]!
+  return {'--shift':((s-first)/(last-first)-.5)*(up?1:-1)}
+}
 function pickingBar(entry:Pattern){
   const bar=blank(steps.value)
   if(entry.strum){
@@ -234,7 +272,10 @@ function applyPattern(b:number,entry:Pattern){
   part.value=1
   patterns.value[b]=entry
   select(b,0,0,false)
-  if(!patternError(b))bars.value[b]=pickingBar(entry)
+  if(!patternError(b)){
+    clearLengths(1,b)
+    bars.value[b]=pickingBar(entry)
+  }
 }
 function chooseShape(b:number,input:HTMLSelectElement,second=false){
   const name=input.value
@@ -257,6 +298,7 @@ function changePattern(b:number,text:string){
 function clearPattern(b:number){
   remember()
   delete patterns.value[b]
+  clearLengths(1,b)
   tracks.value[1][b]=blank(steps.value)
 }
 const kind=ref<Piece['kind']>('blank')
@@ -304,11 +346,12 @@ const firstBar=computed(()=>kind.value==='excerpt'?17:1)
 const sel=ref<Position>({b:0,s:0,c:0})
 // A -1 in the top row is an explicit rest. Empty columns let strings ring.
 function rowRest(b:number,c:number,g=part.value){return tracks.value[g][b]?.[0]?.[c]===-1}
-const history=ref<Array<{meter:Meter;capos:Capos;patterns:Patterns;pos:Position;part:0|1;before:[Bar[],Bar[]];advance:boolean}>>([])
+const holds=ref<Holds>([{},{}])
+const history=ref<Array<{holds:Holds;meter:Meter;capos:Capos;patterns:Patterns;pos:Position;part:0|1;before:[Bar[],Bar[]];advance:boolean}>>([])
 const advance=ref(false)
 const copyBars=(track:Bar[])=>track.map(bar=>bar.map(row=>row.slice()))
 function remember(){
-  history.value.push({meter:meter.value,capos:[...capos.value],patterns:{...patterns.value},pos:sel.value,part:part.value,before:[copyBars(tracks.value[0]),copyBars(tracks.value[1])],advance:advance.value})
+  history.value.push({holds:[{...holds.value[0]},{...holds.value[1]}],meter:meter.value,capos:[...capos.value],patterns:{...patterns.value},pos:sel.value,part:part.value,before:[copyBars(tracks.value[0]),copyBars(tracks.value[1])],advance:advance.value})
   if(history.value.length>100)history.value.shift()
   dirty.value=true
   message.value=''
@@ -329,7 +372,76 @@ window.addEventListener('resize',resize)
 onUnmounted(()=>window.removeEventListener('resize',resize))
 const page=computed(()=>Math.floor(focusSlot.value/(steps.value*pageSize.value))*pageSize.value)
 const visible=computed(()=>Array.from({length:pageSize.value},(_,i)=>page.value+i).filter(b=>b<bars.value.length))
-const shownNotes=computed(()=>bars.value[Math.floor(focusSlot.value/steps.value)]!.map(row=>row[focusSlot.value%steps.value]??null))
+const spans=computed(()=>guitars.map(g=>indexHolds(tracks.value[g],steps.value,holds.value[g],g===0 && kind.value==='road')))
+function clearLengths(g:0|1,b:number,c?:number){
+  const start=(b*steps.value+(c??0))*6
+  for(let i=0;i<(c===undefined?steps.value:1)*6;i++)delete holds.value[g][start+i]
+}
+function spanAt(g:0|1,s:number,slot:number){return spans.value[g]![slot*6+s]}
+const shownNotes=computed(()=>bars.value[Math.floor(focusSlot.value/steps.value)]!.map((row,s)=>
+  spanAt(part.value,s,focusSlot.value)?.fret??row[focusSlot.value%steps.value]??null))
+const selectionSlot=computed(()=>sel.value.b*steps.value+sel.value.c)
+const selectedKey=computed(()=>selectionSlot.value*6+sel.value.s)
+const duration=computed(()=>{
+  const span=spanAt(part.value,sel.value.s,selectionSlot.value)
+  return span ? span.end-span.start+1 : 1
+})
+function noteClasses(g:0|1,s:number,slot:number){
+  const span=spanAt(g,s,slot)
+  const start=span?.start??slot,end=span?.end??slot
+  return {
+    selected:g===part.value && sel.value.s===s && selectionSlot.value===start,
+    joinedLeft:start<slot && slot%steps.value!==0,
+    joinedRight:end>slot && (slot+1)%steps.value!==0,
+    carry:start<slot && slot%steps.value===0,
+    onward:end>slot && (slot+1)%steps.value===0,
+    lit:active.value>=slot && active.value<=end,
+  }
+}
+function selectNote(g:0|1,b:number,s:number,c:number){
+  part.value=g
+  const slot=b*steps.value+c
+  const start=recording.value ? slot : spanAt(g,s,slot)?.start??slot
+  select(Math.floor(start/steps.value),s,start%steps.value)
+}
+function boundedLength(g:0|1,key:number,length:number){
+  return limitLength(tracks.value[g],steps.value,key,length,g===0 && kind.value==='road')
+}
+function setLength(length:number){
+  if(fret.value===null || fret.value<0 || recording.value || busy.value || (part.value===1 && patterns.value[sel.value.b]?.strum))return
+  remember()
+  holds.value[part.value][selectedKey.value]=boundedLength(part.value,selectedKey.value,length)
+}
+let dragLength:{g:0|1;key:number;pointer:number;changed:boolean}|undefined
+function beginLength(event:PointerEvent,g:0|1,s:number,slot:number){
+  if(event.button!==0 || busy.value || recording.value)return
+  const start=spanAt(g,s,slot)?.start??slot
+  part.value=g
+  select(Math.floor(start/steps.value),s,start%steps.value,false)
+  dragLength={g,key:start*6+s,pointer:event.pointerId,changed:false}
+  window.addEventListener('pointermove',moveLength)
+  window.addEventListener('pointerup',endLength)
+  window.addEventListener('pointercancel',endLength)
+}
+function moveLength(event:PointerEvent){
+  if(!dragLength || event.pointerId!==dragLength.pointer)return
+  const {g,key}=dragLength
+  const cell=document.elementFromPoint(event.clientX,event.clientY)?.closest<HTMLElement>('[data-tab-slot]')
+  if(!cell)return
+  const slot=Number(cell.dataset.tabSlot)-g*totalSteps.value
+  if(slot<0 || slot>=totalSteps.value)return
+  const length=boundedLength(g,key,slot-Math.floor(key/6)+1)
+  if(length===duration.value)return
+  if(!dragLength.changed){remember();dragLength.changed=true}
+  holds.value[g][key]=length
+}
+function endLength(){
+  dragLength=undefined
+  window.removeEventListener('pointermove',moveLength)
+  window.removeEventListener('pointerup',endLength)
+  window.removeEventListener('pointercancel',endLength)
+}
+onUnmounted(endLength)
 const title=ref('Untitled'),dirty=ref(false),message=ref(''),id=ref('')
 const library=ref<HTMLDialogElement>(),saved=ref<Piece[]>([])
 const key='tab-studio.v1'
@@ -337,7 +449,7 @@ function read():Piece[]{
   return JSON.parse(localStorage.getItem(key)??'[]')
 }
 function currentPiece():Piece{
-  return {meter:meter.value,capos:capos.value,patterns:patterns.value,id:id.value,title:title.value,bars:tracks.value[0],
+  return {holds:holds.value,meter:meter.value,capos:capos.value,patterns:patterns.value,id:id.value,title:title.value,bars:tracks.value[0],
     backing:tracks.value[1],tempo:tempo.value,kind:kind.value}
 }
 function save(){
@@ -448,6 +560,8 @@ function loadPiece(source:Piece|Piece['kind'],variant:RoadFingering|'duet'='shee
       melody[b%4]!.forEach((fret,i)=>bar[0]![i*2]=fret)
     })
   }
+  holds.value=typeof source!=='string' && source.holds ? source.holds :
+    [kind.value==='road' ? melodyLengths(tracks.value[0],steps.value) : {},{}]
   const hasNotes=(track:Bar[])=>track.some(bar=>bar.some(row=>row.some(f=>f!==null && f>=0)))
   if(!hasNotes(tracks.value[0]) && hasNotes(tracks.value[1]))part.value=1
   sel.value={b:0,s:0,c:0}
@@ -502,6 +616,7 @@ function place(slot:number,s:number,f:number){
   const bar=bars.value[b]!
   if(rowRest(b,c))bar[0]![c]=null
   if(part.value===1)delete patterns.value[b]
+  delete holds.value[target][slot*6+s]
   bar[s]![c]=relativeFret
   select(b,s,c)
 }
@@ -509,6 +624,7 @@ function erase(){
   const {b,s,c}=sel.value
   remember()
   if(part.value===1)delete patterns.value[b]
+  delete holds.value[part.value][(b*steps.value+c)*6+s]
   bars.value[b]![rowRest(b,c)?0:s]![c]=null
   advance.value=false
   stop()
@@ -522,6 +638,7 @@ function undo(){
   const entry=history.value.pop()
   if(!entry)return
   stop()
+  holds.value=entry.holds
   meter.value=entry.meter
   patterns.value=entry.patterns
   part.value=entry.part
@@ -549,6 +666,7 @@ function writeStep(s:number,f:number){
   }
   const {b,c}=sel.value
   const bar=bars.value[b]!
+  clearLengths(part.value,b,c)
   bar.forEach(row=>row[c]=null)
   if(part.value===1)delete patterns.value[b]
   bar[s]![c]=f
@@ -580,6 +698,7 @@ async function play(bar?:number,from=0){
     const finalBar=fullRoad.value && first+i>=(roadLength-1)*width
     offsets.push(offsets[i]!+interval*(finalBar ? 1+.6*(i%width)/(width-1) : 1))
   }
+  const playbackSpans=spans.value
   const timeAt=(i:number)=>start+Math.floor(i/length)*offsets[length]!+offsets[i%length]!
   let cursor=-1
   let next=0
@@ -601,12 +720,19 @@ async function play(bar?:number,from=0){
       const b=Math.floor(slot/width), c=slot%width
       for(const guitar of guitars){
         if(muted.value[guitar])continue
+        const sustained=playbackSpans[guitar]!
+        for(let s=0;s<6;s++){
+          if(next>0 && sustained[(slot-1)*6+s]?.end===slot-1)sampler.muteString(s+1,when,guitar)
+        }
         const boundary=guitar===1
           ? (c===0 && next>0) || (c===8 && patterns.value[b]?.second)
           : (kind.value==='excerpt' && slot===48) ||
             (kind.value==='road' && tracks.value[0][b]!.some(row=>(row[c]??-1)>=0))
         if(rowRest(b,c,guitar) || boundary || (next>0 && next%length===0)){
-          for(let s=1;s<=6;s++)sampler.muteString(s,when,guitar)
+          for(let s=1;s<=6;s++){
+            const span=sustained[slot*6+s-1]
+            if(!span || span.start===slot || next%length===0)sampler.muteString(s,when,guitar)
+          }
         }
         const rows=tracks.value[guitar][b]!
         if(guitar===1 && patterns.value[b]?.strum){
@@ -622,12 +748,17 @@ async function play(bar?:number,from=0){
           continue
         }
         rows.forEach((row,s)=>{
-          const note=row[c]
+          const note=row[c]??(next%length===0 ? sustained[slot*6+s]?.fret : null)
           if(note!=null && note>=0 && when>=now-.05){
             const velocity=(guitar===0 ? .76 : s>=3 ? .68 : .6)+(c===0 ? .05 : 0)
             sampler.playString(s+1,note+capos.value[guitar],{when,fingers:true,velocity,guitar})
           }
         })
+      }
+      if(next+1===end){
+        for(const g of guitars)for(let s=0;s<6;s++){
+          if(playbackSpans[g]![slot*6+s])sampler.muteString(s+1,timeAt(end),g)
+        }
       }
       next++
     }
@@ -813,5 +944,38 @@ dialog h2{margin:0}
   .preset{width:78px;font-size:12px;padding:6px 3px}
   .fine .string,.fine .ruler{grid-template-columns:21px repeat(var(--steps),minmax(0,1fr))}
   .track .fine .string span,.track .fine .string i{width:16px;height:18px;font-size:11px}
+}
+.length{display:flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums}
+.length button{padding:4px 8px}
+.track .string button .pill{border-radius:12px;vertical-align:middle;transform:none;user-select:none}
+.track .string button:is(.joinedLeft,.joinedRight,.carry,.onward) .pill{width:calc(100% + 2px);margin-left:-1px}
+.track .string button.joinedLeft .pill{border-top-left-radius:0;border-bottom-left-radius:0}
+.track .string button.joinedRight .pill{border-top-right-radius:0;border-bottom-right-radius:0}
+.track .string button.selected .pill{outline:none;box-shadow:0 2px #744be3,0 -2px #744be3}
+.track .string button.lit .pill:not(.rest){background:#ff967e}
+.carry .pill:before,.onward .pill:after{content:'›';position:absolute;font-size:12px;opacity:.65}
+.carry .pill:before{left:1px;font-size:10px}
+.track .string button.carry .pill{padding-left:5px}
+.onward .pill:after{right:1px}
+.grip{position:absolute;right:-4px;top:0;width:9px;height:100%;cursor:ew-resize;touch-action:none;z-index:2}
+.grip:hover:after,.selected .grip:after{content:'';position:absolute;left:4px;top:20%;height:60%;width:3px;border-radius:3px;background:#6741cd}
+.staff{position:relative}
+.sweeps{position:absolute;inset:0 0 0 28px;display:grid;grid-template-columns:repeat(var(--steps),1fr);pointer-events:none}
+.sweeps>div{position:relative}
+.sweeps svg{position:absolute;left:50%;width:24px;transform:translateX(-50%);color:#226857;overflow:visible}
+.sweeps svg.reverse{transform:translateX(-50%) scaleY(-1);color:#7040ba}
+.sweeps path{fill:none;stroke:currentColor;stroke-width:2.5;stroke-linecap:round}
+.sweeps .tip{fill:currentColor;stroke-width:1;transform:translateY(-5px)}
+.sweeps .playing svg{color:#cf4b24}
+.track .swept .string button .pill{transform:translateX(calc(var(--shift,0)*12px));box-shadow:0 1px #2a544b}
+.swept .string button:before{opacity:.55}
+.track .swept .string button .pill{width:18px;height:18px}
+.swept{margin:6px 0}
+@container(max-width:480px){
+  .sweeps svg{width:14px}
+  .track .swept .string button .pill{width:15px;height:16px;font-size:11px;transform:translateX(calc(var(--shift,0)*7px))}
+}
+@container(max-width:500px){
+  .fine .sweeps{left:21px}
 }
 </style>
