@@ -15,6 +15,7 @@
       </div>
       <select class="preset" aria-label="Preset" @change="choosePreset($event.target as HTMLSelectElement)">
         <option value="">Presets</option>
+        <option value="houLai">后来 · 刘若英 · E♭ · Frets 8–12</option>
         <option value="roadA">平凡之路 · A · Do A12</option>
         <option value="roadCustom">平凡之路 · B♭ · Do A13</option>
         <option value="roadPosition">平凡之路 · 12th position · Original pitches</option>
@@ -50,23 +51,24 @@
       <div class="score" :class="{fine:steps>10}" :style="{'--steps':steps}">
         <article v-for="b in visible" :key="b" :class="{chosen:part===g && sel.b===b}">
           <div v-if="g===1" class="line">
-            <select :aria-label="'Chord for bar '+(firstBar+b)" :value="patterns[b]?.name || ''"
+            <b v-if="patterns[b]?.tab">{{[patterns[b]?.name,patterns[b]?.second,patterns[b]?.third].filter(Boolean).join(' → ')}} · Tab fill</b>
+            <select v-else :aria-label="'Chord for bar '+(firstBar+b)" :value="patterns[b]?.name || ''"
               :disabled="busy || recording" @change="chooseShape(b,$event.target as HTMLSelectElement)">
               <option value="" disabled>Chord</option>
               <option v-for="shape in chords" :key="shape.name" :value="shape.name">{{shape.name}}</option>
             </select>
-            <template v-if="patterns[b]?.second">
+            <template v-if="patterns[b]?.second && !patterns[b]?.tab">
               → <select :aria-label="'Beat 3 chord for bar '+(firstBar+b)" :value="patterns[b]?.second"
                 :disabled="busy || recording" @change="chooseShape(b,$event.target as HTMLSelectElement,true)">
                 <option v-for="shape in chords" :key="shape.name" :value="shape.name">{{shape.name}}</option>
               </select>
             </template>
             <span v-if="patterns[b]?.strum" title="Read from the first string struck to the last">↗ Down · ↘ Up</span>
-            <input v-else :aria-label="'Pattern for bar '+(firstBar+b)" :value="patterns[b]?.pattern ?? ''"
+            <input v-else-if="!patterns[b]?.tab" :aria-label="'Pattern for bar '+(firstBar+b)" :value="patterns[b]?.pattern ?? ''"
               :disabled="busy || recording || !patterns[b]" maxlength="32" placeholder="Picking pattern"
               @input="changePattern(b,($event.target as HTMLInputElement).value)" />
-            <span v-if="capos[1] && patterns[b]?.name">Sounds as {{sounding(patterns[b]!.name)}}{{patterns[b]?.second ? ' → '+sounding(patterns[b]!.second!) : ''}}</span>
-            <span v-if="patterns[b]?.pinch">1+2 pinch</span>
+            <span v-if="capos[1] && patterns[b]?.name">Sounds as {{sounding(patterns[b]!.name)}}{{patterns[b]?.second ? ' → '+sounding(patterns[b]!.second!) : ''}}{{patterns[b]?.third ? ' → '+sounding(patterns[b]!.third!) : ''}}</span>
+            <span v-if="patterns[b]?.pinch || (!patterns[b]?.tab && patterns[b]?.pairs?.length)">1+2 pinch</span>
             <span v-if="patterns[b]?.fill">+ tab fill</span>
             <button v-if="patterns[b]" :disabled="busy || recording" @click="clearPattern(b)">Clear</button>
           </div>
@@ -107,11 +109,11 @@
       <button aria-label="Previous bars" :disabled="invalid || page===0 || busy || recording" @click="select(page-pageSize,0,0,false)">‹</button>
       <b>{{firstBar+page}}<template v-if="visible.length>1">–{{firstBar+page+visible.length-1}}</template> / {{firstBar+bars.length-1}}</b>
       <button aria-label="Next bars" :disabled="invalid || page+pageSize>=bars.length || busy || recording" @click="select(page+pageSize,0,0,false)">›</button>
-      <select v-if="fullRoad" aria-label="Song section" :value="sectionStart"
+      <select v-if="sections.length" aria-label="Song section" :value="sectionStart"
         :disabled="invalid || busy || recording" @change="select(Number(($event.target as HTMLSelectElement).value),0,0,false)">
-        <option v-for="section in roadSections" :key="section.start" :value="section.start">{{section.start+1}} · {{section.label}}</option>
+        <option v-for="section in sections" :key="section.start" :value="section.start">{{section.start+1}} · {{section.label}}</option>
       </select>
-      <button v-if="fullRoad" :disabled="busy || recording || invalid" @click="play(undefined,sel.b)">▶ From {{sel.b+1}}</button>
+      <button v-if="sections.length" :disabled="busy || recording || invalid" @click="play(undefined,sel.b)">▶ From {{sel.b+1}}</button>
       <button @click="addBar" :disabled="invalid || busy || recording">＋ Bar</button>
       <span class="grow">{{meter}} · {{division===8?'Eighth notes':'Sixteenth notes'}}</span>
       <div class="length" v-if="!recording && fret!==null && fret>=0 && !(part===1 && patterns[sel.b]?.strum)">
@@ -152,7 +154,8 @@
 import {ref, computed, onUnmounted, watch} from 'vue'
 import {NOTE_NAMES} from '../utils/noteNames'
 import TabNeck from './TabNeck.vue'
-import chords from '../data/chords.json'
+import {houLai,houLaiDelay,houLaiLength,houLaiSections} from '../data/houLai'
+import baseChords from '../data/chords.json'
 import {indexHolds,limitLength,melodyLengths,type Holds} from '../data/tabHolds'
 import {ordinaryRoad,roadLength,roadSections,type RoadFingering} from '../data/ordinaryRoad'
 import test from '../data/pickingTest.json'
@@ -160,12 +163,14 @@ import sheet from '../data/imagestg.json'
 import {useGuitarSampler} from '../composables/useGuitarSampler'
 
 type Bar = (number|null)[][]
-type Pattern = {name:string;pattern:string;strum?:boolean;pinch?:boolean;second?:string;fill?:Record<number,number>}
+const extraShapes:Record<string,(number|null)[]>={Dm7:[1,1,2,0,null,null],Fm:[1,1,1,3,3,1]}
+const chords=[...baseChords,...Object.keys(extraShapes).map(name=>({name}))]
+type Pattern = {tab?:string;third?:string;pairs?:number[];name:string;pattern:string;strum?:boolean;pinch?:boolean;second?:string;fill?:Record<number,number>}
 type Patterns = Record<number,Pattern>
 type Capos = [number,number]
 const meters=['2/4','3/4','4/4','3/8','6/8'] as const
 type Meter=typeof meters[number]
-type Piece = {holds?:Holds;meter?:Meter;capos?:Capos;backing?:Bar[];patterns?:Patterns;capo?:number;changes?:Record<number,string>;id:string;title:string;bars:Bar[];tempo:number;kind:'blank'|'picking'|'excerpt'|'road'}
+type Piece = {holds?:Holds;meter?:Meter;capos?:Capos;backing?:Bar[];patterns?:Patterns;capo?:number;changes?:Record<number,string>;id:string;title:string;bars:Bar[];tempo:number;kind:'blank'|'picking'|'excerpt'|'road'|'houLai'}
 type Position = {b:number;s:number;c:number}
 const sampler=useGuitarSampler()
 const blank=(width:number):Bar=>Array.from({length:6},()=>Array(width).fill(null))
@@ -200,24 +205,26 @@ function setCapo(g:0|1,event:Event){
 function sounding(name:string){
   const root=NOTE_NAMES.indexOf(name[0]!)
   const pitch=NOTE_NAMES[(root+capos.value[1])%12]!
-  const flats:Record<string,string>={'A#':'B♭','D#':'E♭'}
+  const flats:Record<string,string>={'A#':'B♭','D#':'E♭','G#':'A♭'}
   return (capos.value[1]===3 ? flats[pitch]??pitch : pitch)+name.slice(1)
 }
 function shapeFrets(name:string){
-  const shape=chords.find(ch=>ch.name===name)!
+  if(extraShapes[name])return extraShapes[name]
+  const shape=baseChords.find(ch=>ch.name===name)!
   return Array.from({length:6},(_,index)=>{
     const note=shape[`string_${index+1}` as keyof typeof shape]
     return note && typeof note==='object' && 'play' in note && note.play ? note.fret : null
   })
 }
 // Fingerpicking digits stay on eighth notes even with a sixteenth-note melody.
-const pickingSteps=computed(()=>kind.value==='road' ? steps.value/2 : steps.value)
+const song=computed(()=>kind.value==='road' || kind.value==='houLai')
+const pickingSteps=computed(()=>song.value ? steps.value/2 : steps.value)
 function chordAt(entry:Pattern,i:number){
   return entry.second && i>=4 ? entry.second : entry.name
 }
 function patternError(b:number){
   const entry=patterns.value[b]
-  if(!entry || entry.strum)return ''
+  if(!entry || entry.strum || entry.tab)return ''
   if(entry.pattern.length!==pickingSteps.value || /[^1-6-]/.test(entry.pattern))
     return 'Enter '+pickingSteps.value+' strings (1–6) or dashes.'
   for(const [i,digit] of Array.from(entry.pattern).entries()){
@@ -245,6 +252,17 @@ function sweepStyle(b:number,c:number,s:number){
 }
 function pickingBar(entry:Pattern){
   const bar=blank(steps.value)
+  if(entry.tab){
+    entry.tab.split(' ').forEach((token,c)=>{
+      if(token==='.')return
+      if(token==='*'){
+        shapeFrets(chordAt(entry,c/2)).forEach((f,s)=>bar[s]![c]=f)
+      }else for(const note of token.split('+')){
+        bar[Number(note[0])-1]![c]=Number(note.slice(1))
+      }
+    })
+    return bar
+  }
   if(entry.strum){
     for(let c=0;c<steps.value;c++){
       const stroke=strokes[c%8]
@@ -260,7 +278,7 @@ function pickingBar(entry:Pattern){
     const c=i*steps.value/pickingSteps.value
     if(digit==='-')bar[0]![c]=-1
     else{
-      if(entry.pinch && i%4===2)bar[0]![c]=shapeFrets(chordAt(entry,i))[0]!
+      if(entry.pairs?.includes(i) || (entry.pinch && i%4===2))bar[0]![c]=shapeFrets(chordAt(entry,i))[0]!
       const s=Number(digit)-1
       bar[s]![c]=entry.fill?.[i] ?? shapeFrets(chordAt(entry,i))[s]!
     }
@@ -294,7 +312,7 @@ function chooseShape(b:number,input:HTMLSelectElement,second=false){
 function changePattern(b:number,text:string){
   const entry=patterns.value[b]!
   const pattern=text.replace(/\s/g,'')
-  applyPattern(b,{...entry,pattern,pinch:entry.pinch && pattern===entry.pattern,fill:pattern===entry.pattern ? entry.fill : undefined})
+  applyPattern(b,{...entry,pattern,pairs:entry.pairs?.filter(i=>pattern[i]==='2'),pinch:entry.pinch && pattern===entry.pattern,fill:pattern===entry.pattern ? entry.fill : undefined})
 }
 function clearPattern(b:number){
   remember()
@@ -305,7 +323,7 @@ function clearPattern(b:number){
 const kind=ref<Piece['kind']>('blank')
 const meter=ref<Meter>('4/4')
 const defaultMeter=(k:Piece['kind']):Meter=>k==='excerpt'?'3/8':'4/4'
-const resolution=(k:Piece['kind'])=>k==='road' || k==='excerpt' ? 16 : 8
+const resolution=(k:Piece['kind'])=>k==='road' || k==='houLai' || k==='excerpt' ? 16 : 8
 const division=computed(()=>resolution(kind.value))
 function gridWidth(k:Piece['kind'],signature=defaultMeter(k)){
   const [beats,unit]=signature.split('/')
@@ -362,9 +380,11 @@ const tempo=ref(75), loop=ref(false), active=ref(-1), busy=ref(false), error=ref
 const recording=ref(false),hoverSlot=ref<number|null>(null),hoverString=ref(0)
 const focusSlot=computed(()=>active.value>=0?active.value:sel.value.b*steps.value+sel.value.c)
 const fullRoad=computed(()=>kind.value==='road' && steps.value===16 && bars.value.length===roadLength)
+const fullHouLai=computed(()=>kind.value==='houLai' && steps.value===16 && bars.value.length===houLaiLength)
+const sections=computed(()=>fullRoad.value ? roadSections : fullHouLai.value ? houLaiSections : [])
 const sectionStart=computed(()=>{
   const b=Math.floor(focusSlot.value/steps.value)
-  return roadSections.find(section=>b>=section.start && b<section.start+section.length)?.start
+  return sections.value.find(section=>b>=section.start && b<section.start+section.length)?.start
 })
 const viewport=ref(window.innerWidth)
 const pageSize=computed(()=>viewport.value<=700 || (steps.value>10 && viewport.value<1050) ? 1 : 2)
@@ -373,7 +393,7 @@ window.addEventListener('resize',resize)
 onUnmounted(()=>window.removeEventListener('resize',resize))
 const page=computed(()=>Math.floor(focusSlot.value/(steps.value*pageSize.value))*pageSize.value)
 const visible=computed(()=>Array.from({length:pageSize.value},(_,i)=>page.value+i).filter(b=>b<bars.value.length))
-const spans=computed(()=>guitars.map(g=>indexHolds(tracks.value[g],steps.value,holds.value[g],g===0 && kind.value==='road')))
+const spans=computed(()=>guitars.map(g=>indexHolds(tracks.value[g],steps.value,holds.value[g],g===0 && song.value)))
 function clearLengths(g:0|1,b:number,c?:number){
   const start=(b*steps.value+(c??0))*6
   for(let i=0;i<(c===undefined?steps.value:1)*6;i++)delete holds.value[g][start+i]
@@ -406,7 +426,7 @@ function selectNote(g:0|1,b:number,s:number,c:number){
   select(Math.floor(start/steps.value),s,start%steps.value)
 }
 function boundedLength(g:0|1,key:number,length:number){
-  return limitLength(tracks.value[g],steps.value,key,length,g===0 && kind.value==='road')
+  return limitLength(tracks.value[g],steps.value,key,length,g===0 && song.value)
 }
 function setLength(length:number){
   if(fret.value===null || fret.value<0 || recording.value || busy.value || (part.value===1 && patterns.value[sel.value.b]?.strum))return
@@ -477,7 +497,7 @@ function openLibrary(){
 function choosePreset(input:HTMLSelectElement){
   const preset=input.value
   input.value=''
-  if(preset==='road' || preset==='picking' || preset==='excerpt')openPiece(preset)
+  if(preset==='houLai' || preset==='road' || preset==='picking' || preset==='excerpt')openPiece(preset)
   else if(preset==='roadA')openPiece('road','verticalA')
   else if(preset==='roadCustom')openPiece('road','custom')
   else if(preset==='roadPosition')openPiece('road','position12')
@@ -505,6 +525,13 @@ function loadPiece(source:Piece|Piece['kind'],variant:RoadFingering|'duet'='shee
     title.value=source.title
     id.value=source.id
     tempo.value=source.tempo
+  }else if(source==='houLai'){
+    const score=houLai()
+    title.value='后来 · 刘若英 · E♭ · Frets 8–12'
+    capos.value=[0,3]
+    both.value=true
+    tracks.value[0]=score.bars
+    score.patterns.forEach((entry,b)=>patterns.value[b]=entry)
   }else if(source==='road'){
     const fingering=variant==='duet'?'sheet':variant
     const road=ordinaryRoad(fingering)
@@ -520,7 +547,7 @@ function loadPiece(source:Piece|Piece['kind'],variant:RoadFingering|'duet'='shee
     title.value='G → Em → C → D · 3×'
     tracks.value[0]=Array.from({length:3},()=>test).flat().map(({name,pattern},b)=>{
       patterns.value[b]={name,pattern}
-      const chord=chords.find(c=>c.name===name)!
+      const chord=baseChords.find(c=>c.name===name)!
       const bar=blank(8)
       Array.from(pattern,Number).forEach((s,c)=>{
         const stringKey=`string_${s}` as keyof typeof chord
@@ -548,7 +575,7 @@ function loadPiece(source:Piece|Piece['kind'],variant:RoadFingering|'duet'='shee
     })
   }
   // Older drafts stored generated picking bars in the only available staff.
-  const backing=source==='road' ? tracks.value[0].map((_,b)=>pickingBar(patterns.value[b]!))
+  const backing=source==='road' || source==='houLai' ? tracks.value[0].map((_,b)=>pickingBar(patterns.value[b]!))
     : typeof source==='string'?undefined:source.backing
   tracks.value[1]=backing ?? tracks.value[0].map((bar,b)=>{
     if(!patterns.value[b])return blank(steps.value)
@@ -563,7 +590,7 @@ function loadPiece(source:Piece|Piece['kind'],variant:RoadFingering|'duet'='shee
     })
   }
   holds.value=typeof source!=='string' && source.holds ? source.holds :
-    [kind.value==='road' ? melodyLengths(tracks.value[0],steps.value) : {},{}]
+    [song.value ? melodyLengths(tracks.value[0],steps.value) : {},{}]
   const hasNotes=(track:Bar[])=>track.some(bar=>bar.some(row=>row.some(f=>f!==null && f>=0)))
   if(!hasNotes(tracks.value[0]) && hasNotes(tracks.value[1]))part.value=1
   sel.value={b:0,s:0,c:0}
@@ -717,19 +744,21 @@ async function play(bar?:number,from=0){
     }
     while(timeAt(cursor+1)<=now)cursor++
     active.value=cursor<0 ? -1 : first+cursor%length
-    while(next<end && timeAt(next)<now+.1){
-      const slot=first+next%length, when=timeAt(next)
+    while(next<end && timeAt(next)<now+.1+(fullHouLai.value?interval/3:0)){
+      const slot=first+next%length
       const b=Math.floor(slot/width), c=slot%width
       for(const guitar of guitars){
         if(muted.value[guitar])continue
+        const delay=fullHouLai.value && (guitar===0 || patterns.value[b]?.tab) ? houLaiDelay(b,c,guitar) : 0
+        const when=timeAt(next)+delay*interval
         const sustained=playbackSpans[guitar]!
         for(let s=0;s<6;s++){
           if(next>0 && sustained[(slot-1)*6+s]?.end===slot-1)sampler.muteString(s+1,when,guitar)
         }
         const boundary=guitar===1
-          ? (c===0 && next>0) || (c===8 && patterns.value[b]?.second)
+          ? (c===0 && next>0) || (c===8 && patterns.value[b]?.second && !patterns.value[b]?.third) || ((c===4 || c===12) && patterns.value[b]?.third)
           : (kind.value==='excerpt' && slot===48) ||
-            (kind.value==='road' && tracks.value[0][b]!.some(row=>(row[c]??-1)>=0))
+            (song.value && tracks.value[0][b]!.some(row=>(row[c]??-1)>=0))
         if(rowRest(b,c,guitar) || boundary || (next>0 && next%length===0)){
           for(let s=1;s<=6;s++){
             const span=sustained[slot*6+s-1]
@@ -737,8 +766,9 @@ async function play(bar?:number,from=0){
           }
         }
         const rows=tracks.value[guitar][b]!
-        if(guitar===1 && patterns.value[b]?.strum){
-          const stroke=strokes[c%8]
+        const roll=guitar===1 && patterns.value[b]?.tab?.split(' ')[c]==='*'
+        if(guitar===1 && (patterns.value[b]?.strum || roll)){
+          const stroke=roll ? 'down' : strokes[c%8]
           if(stroke && when>=now-.05){
             const strings=rows.flatMap((row,s)=>{
               const fret=row[c]
@@ -753,7 +783,9 @@ async function play(bar?:number,from=0){
           const note=row[c]??(next%length===0 ? sustained[slot*6+s]?.fret : null)
           if(note!=null && note>=0 && when>=now-.05){
             const velocity=(guitar===0 ? .76 : s>=3 ? .68 : .6)+(c===0 ? .05 : 0)
-            sampler.playString(s+1,note+capos.value[guitar],{when,fingers:true,velocity,guitar})
+            const ornament=fullHouLai.value && guitar===1 && ((b===2 && (c===13 || c===15)) ||
+              (b===3 && (c===6 || c===7)) || (b===55 && (c===13 || c===15)) || (b===59 && c===7))
+            sampler.playString(s+1,note+capos.value[guitar],{when,fingers:true,velocity:ornament?velocity*.78:velocity,guitar})
           }
         })
       }

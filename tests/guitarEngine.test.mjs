@@ -244,3 +244,25 @@ test('A12 shifts the vertical melody down one fret on the same strings with capo
   assert.deepEqual(a.bars, bb.bars.map(bar => bar.map(row =>
     row.map(fret => fret === null || fret === -1 ? fret : fret - 1))))
 })
+
+const later = await import(moduleUrl(await readFile(new URL('../src/data/houLai.ts', import.meta.url), 'utf8')))
+test('后来 keeps both endings, D.S. and coda in order within frets 8–12', () => {
+  const { bars, patterns } = later.houLai()
+  assert.equal(bars.length, 88)
+  assert.equal(patterns.length, later.houLaiLength)
+  assert.deepEqual(bars.slice(12,26), bars.slice(28,42))
+  assert.notDeepEqual(bars[27],bars[43])
+  assert.deepEqual(bars.slice(48,55),bars.slice(75,82))
+  assert.equal(bars[3][1][12],8)
+  assert.equal(bars[3][2][14],10)
+  assert.equal(bars[3][2][15],8)
+  assert.deepEqual(new Set(bars.flat(2).filter(n=>n>=0 && n!==null)),new Set([8,9,10,11,12]))
+  for(const entry of patterns){
+    if(entry.tab)assert.equal(entry.tab.split(' ').length,16)
+    else assert.match(entry.pattern,/^[1-6]{8}$/)
+  }
+  for(const [b,g,cells] of [[3,1,[5,6,7]],[26,0,[12,13,15]],[60,1,[0,1,3]]]){
+    const [a,m,z]=cells.map(c=>c+later.houLaiDelay(b,c,g))
+    assert.ok(Math.abs((m-a)-(z-m))<1e-8)
+  }
+})
