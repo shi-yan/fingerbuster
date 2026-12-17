@@ -317,3 +317,27 @@ test('manual chord names can replace or hide individual steps without changing a
   ])
   assert.deepEqual(chordSpans(0,8,undefined,{}),[{name:'',start:0,end:8}])
 })
+
+const fadedSong = await import(moduleUrl(await readFile(new URL('../src/data/faded.ts', import.meta.url),'utf8')))
+test('Faded duet and slide study share timing and have playable same-string links',()=>{
+  const original=fadedSong.faded()
+  const exercise=fadedSong.faded(true)
+  assert.equal(original.bars.length,159)
+  assert.equal(fadedSong.fadedLength,159)
+  assert.deepEqual(original.bars,exercise.bars)
+  assert.deepEqual(original.patterns,exercise.patterns)
+  assert.ok(!Object.values(original.marks).includes('slide'))
+  assert.equal(exercise.marks[(59*8+6)*6],'slide')
+  for(const song of [original,exercise]){
+    for(const [id,mark] of Object.entries(song.marks)){
+      const key=Number(id), slot=Math.floor(key/6)
+      const note=song.bars[Math.floor(slot/8)][key%6][slot%8]
+      const target=techniques.nextNote(song.bars,8,key,true,()=>false)
+      assert.ok(target && techniques.allowed(mark,note,target.fret))
+    }
+    for(const {tab} of Object.values(song.patterns)){
+      assert.ok(tab.split(' ').length<=8)
+      assert.match(tab,/^([1-6][0-9]|\.)( ([1-6][0-9]|\.))*$/)
+    }
+  }
+})

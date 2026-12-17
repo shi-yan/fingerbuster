@@ -15,6 +15,8 @@
       </div>
       <select class="preset" aria-label="Preset" @change="choosePreset($event.target as HTMLSelectElement)">
         <option value="">Presets</option>
+        <option value="faded">Faded · Fingerstyle duet</option>
+        <option value="fadedSlides">Faded · Slide practice</option>
         <option value="houLai">后来 · 刘若英 · E♭ · Frets 8–12</option>
         <option value="roadA">平凡之路 · A · Do A12</option>
         <option value="roadCustom">平凡之路 · B♭ · Do A13</option>
@@ -36,6 +38,7 @@
         @change="changeMeter($event.target as HTMLSelectElement)">
         <option v-for="signature in meters" :key="signature">{{signature}}</option>
       </select></label>
+      <span class="grouping" title="Eighth notes per group">♪ {{grouping}}</span>
       <span class="grow" role="status">{{draftError || error || (sampler.isLoading.value ? 'Loading guitar…' : message || (dirty ? 'Draft saved locally' : ''))}}</span>
       <button @click="resetDraft" :disabled="!dirty && !draftError">Reset</button>
       <button v-if="!recording" @click="undo" :disabled="!history.length">↶ Undo</button>
@@ -74,7 +77,7 @@
             <button v-if="patterns[b]" :disabled="busy || recording" @click="clearPattern(b)">Clear</button>
           </div>
           <p v-if="g===1 && patternError(b)" role="alert">{{patternError(b)}}</p>
-          <div class="ruler"><strong>{{firstBar+b}}</strong><span v-for="v in steps" :key="v">{{countLabel(v-1)}}</span></div>
+          <div class="ruler"><strong>{{firstBar+b}}</strong><span v-for="v in steps" :key="v" :class="{pulse:(v-1)%groupWidth===0,shade:Math.floor((v-1)/groupWidth)%2===0}">{{countLabel(v-1)}}</span></div>
         <div class="staff" :class="{swept:g===1 && patterns[b]?.strum}">
           <div v-if="g===1 && patterns[b]?.strum" class="sweeps" aria-hidden="true">
             <div v-for="(sweep,c) in sweeps[b]" :key="c" :class="{playing:active===b*steps+c}">
@@ -90,7 +93,7 @@
           <button v-for="(f,c) in row" :key="c" :data-tab-slot="g*totalSteps+b*steps+c"
             :style="g===1 && sweeps[b]?.[c] ? sweepStyle(b,c,s) : undefined"
             :title="g===1 && f!=null && sweeps[b]?.[c] ? (sweeps[b]![c]!.up?'Upstroke · treble to bass':'Downstroke · bass to treble') : undefined"
-            :class="{...noteClasses(g,s,b*steps+c),hit:active===b*steps+c,
+            :class="{...noteClasses(g,s,b*steps+c),pulse:c%groupWidth===0,hit:active===b*steps+c,
               cursor:g===part && recording && sel.b===b && sel.c===c, drop:hoverSlot===g*totalSteps+b*steps+c && hoverString===s}"
             :aria-label="names[g]+', bar '+(b+firstBar)+', step '+(c+1)+', string '+(s+1)+', '+(rowRest(b,c,g)?'rest':f===null?(spanAt(g,s,b*steps+c)?'sustain':'empty'):'fret '+f)"
             @click="selectNote(g,b,s,c)"
@@ -198,6 +201,7 @@
 import {ref, computed, onUnmounted, watch} from 'vue'
 import {NOTE_NAMES} from '../utils/noteNames'
 import TabNeck from './TabNeck.vue'
+import {faded,fadedLength,fadedSections} from '../data/faded'
 import {houLai,houLaiDelay,houLaiLength,houLaiSections} from '../data/houLai'
 import baseChords from '../data/chords.json'
 import {allowed,gesture,houLaiTechniques,nextNote,symbols,type Techniques,type Technique} from '../data/tabTechniques'
@@ -217,7 +221,7 @@ type Patterns = Record<number,Pattern>
 type Capos = [number,number]
 const meters=['2/4','3/4','4/4','3/8','6/8'] as const
 type Meter=typeof meters[number]
-type Piece = {chordLabels?:ChordLabels;techniques?:Techniques;holds?:Holds;meter?:Meter;capos?:Capos;backing?:Bar[];patterns?:Patterns;capo?:number;changes?:Record<number,string>;id:string;title:string;bars:Bar[];tempo:number;kind:'blank'|'picking'|'excerpt'|'road'|'houLai'}
+type Piece = {chordLabels?:ChordLabels;techniques?:Techniques;holds?:Holds;meter?:Meter;capos?:Capos;backing?:Bar[];patterns?:Patterns;capo?:number;changes?:Record<number,string>;id:string;title:string;bars:Bar[];tempo:number;kind:'blank'|'picking'|'excerpt'|'road'|'houLai'|'faded'}
 type Position = {b:number;s:number;c:number}
 const sampler=useGuitarSampler()
 const blank=(width:number):Bar=>Array.from({length:6},()=>Array(width).fill(null))
@@ -265,6 +269,7 @@ function shapeFrets(name:string){
 }
 // Fingerpicking digits stay on eighth notes even with a sixteenth-note melody.
 const song=computed(()=>kind.value==='road' || kind.value==='houLai')
+const monophonic=computed(()=>song.value || kind.value==='faded')
 const pickingSteps=computed(()=>song.value ? steps.value/2 : steps.value)
 function chordAt(entry:Pattern,i:number){
   return entry.second && i>=4 ? entry.second : entry.name
@@ -377,6 +382,8 @@ function gridWidth(k:Piece['kind'],signature=defaultMeter(k)){
   return Number(beats)*resolution(k)/Number(unit)
 }
 const steps=computed(()=>gridWidth(kind.value,meter.value))
+const grouping=computed(()=>({'2/4':'2 + 2','3/4':'2 + 2 + 2','4/4':'2 + 2 + 2 + 2','3/8':'1 + 1 + 1','6/8':'3 + 3'})[meter.value])
+const groupWidth=computed(()=>division.value/8*(meter.value==='6/8'?3:meter.value==='3/8'?1:2))
 function countLabel(column:number){
   const perBeat=division.value/Number(meter.value.split('/')[1])
   const offset=column%perBeat
@@ -452,7 +459,8 @@ const recording=ref(false),hoverSlot=ref<number|null>(null),hoverString=ref(0)
 const focusSlot=computed(()=>active.value>=0?active.value:sel.value.b*steps.value+sel.value.c)
 const fullRoad=computed(()=>kind.value==='road' && steps.value===16 && bars.value.length===roadLength)
 const fullHouLai=computed(()=>kind.value==='houLai' && steps.value===16 && bars.value.length===houLaiLength)
-const sections=computed(()=>fullRoad.value ? roadSections : fullHouLai.value ? houLaiSections : [])
+const fullFaded=computed(()=>kind.value==='faded' && meter.value==='4/4' && bars.value.length===fadedLength)
+const sections=computed(()=>fullFaded.value ? fadedSections : fullRoad.value ? roadSections : fullHouLai.value ? houLaiSections : [])
 const sectionStart=computed(()=>{
   const b=Math.floor(focusSlot.value/steps.value)
   return sections.value.find(section=>b>=section.start && b<section.start+section.length)?.start
@@ -464,7 +472,7 @@ window.addEventListener('resize',resize)
 onUnmounted(()=>window.removeEventListener('resize',resize))
 const page=computed(()=>Math.floor(focusSlot.value/(steps.value*pageSize.value))*pageSize.value)
 const visible=computed(()=>Array.from({length:pageSize.value},(_,i)=>page.value+i).filter(b=>b<bars.value.length))
-const spans=computed(()=>guitars.map(g=>indexHolds(tracks.value[g],steps.value,holds.value[g],g===0 && song.value)))
+const spans=computed(()=>guitars.map(g=>indexHolds(tracks.value[g],steps.value,holds.value[g],g===0 && monophonic.value)))
 function clearLengths(g:0|1,b:number,c?:number){
   const start=(b*steps.value+(c??0))*6
   for(let i=0;i<(c===undefined?steps.value:1)*6;i++){
@@ -482,7 +490,7 @@ const single=['half','bend','vibrato'] as const
 const labels={hammer:'Hammer-on',pull:'Pull-off',slide:'Slide',half:'Bend ½ step',bend:'Bend 1 step',vibrato:'Vibrato'}
 function targetFor(g:0|1,key:number){
   const width=steps.value
-  return nextNote(tracks.value[g],width,key,g===0 && song.value,slot=>{
+  return nextNote(tracks.value[g],width,key,g===0 && monophonic.value,slot=>{
     const pattern=patterns.value[Math.floor(slot/width)]
     return g===1 && !!(pattern?.strum || pattern?.tab?.split(' ')[slot%width]==='*')
   })
@@ -532,7 +540,7 @@ function selectNote(g:0|1,b:number,s:number,c:number){
   select(Math.floor(start/steps.value),s,start%steps.value)
 }
 function boundedLength(g:0|1,key:number,length:number){
-  return limitLength(tracks.value[g],steps.value,key,length,g===0 && song.value)
+  return limitLength(tracks.value[g],steps.value,key,length,g===0 && monophonic.value)
 }
 function setLength(length:number){
   if(marks.value[part.value]![selectedKey.value]?.target || fret.value===null || fret.value<0 || recording.value || busy.value || (part.value===1 && patterns.value[sel.value.b]?.strum))return
@@ -603,7 +611,13 @@ function openLibrary(){
 function choosePreset(input:HTMLSelectElement){
   const preset=input.value
   input.value=''
-  if(preset==='houLai' || preset==='road' || preset==='picking' || preset==='excerpt')openPiece(preset)
+  if(preset==='faded' || preset==='fadedSlides'){
+    const slides=preset==='fadedSlides'
+    const score=faded(slides)
+    openPiece({kind:'faded',id:'',title:slides?'Faded · Slide practice':'Faded · Fingerstyle duet',
+      tempo:160,meter:'4/4',capos:[3,3],bars:score.bars,patterns:score.patterns,techniques:[score.marks,{}]})
+  }
+  else if(preset==='houLai' || preset==='road' || preset==='picking' || preset==='excerpt')openPiece(preset)
   else if(preset==='roadA')openPiece('road','verticalA')
   else if(preset==='roadCustom')openPiece('road','custom')
   else if(preset==='roadPosition')openPiece('road','position12')
@@ -632,6 +646,7 @@ function loadPiece(source:Piece|Piece['kind'],variant:RoadFingering|'duet'='shee
     title.value=source.title
     id.value=source.id
     tempo.value=source.tempo
+    if(source.kind==='faded' && !source.id)both.value=true
   }else if(source==='houLai'){
     const score=houLai()
     title.value='后来 · 刘若英 · E♭ · Frets 8–12'
@@ -682,7 +697,9 @@ function loadPiece(source:Piece|Piece['kind'],variant:RoadFingering|'duet'='shee
     })
   }
   // Older drafts stored generated picking bars in the only available staff.
-  const backing=source==='road' || source==='houLai' ? tracks.value[0].map((_,b)=>pickingBar(patterns.value[b]!))
+  const backing=typeof source!=='string' && source.kind==='faded' && !source.backing
+    ? tracks.value[0].map((_,b)=>patterns.value[b]?pickingBar(patterns.value[b]!):blank(steps.value))
+    : source==='road' || source==='houLai' ? tracks.value[0].map((_,b)=>pickingBar(patterns.value[b]!))
     : typeof source==='string'?undefined:source.backing
   tracks.value[1]=backing ?? tracks.value[0].map((bar,b)=>{
     if(!patterns.value[b])return blank(steps.value)
@@ -697,9 +714,13 @@ function loadPiece(source:Piece|Piece['kind'],variant:RoadFingering|'duet'='shee
     })
   }
   holds.value=typeof source!=='string' && source.holds ? source.holds :
-    [song.value ? melodyLengths(tracks.value[0],steps.value) : {},{}]
+    [monophonic.value ? melodyLengths(tracks.value[0],steps.value) : {},{}]
   techniques.value=typeof source!=='string' && source.techniques ? source.techniques :
     [{},fullHouLai.value ? houLaiTechniques() : {}]
+  if(typeof source!=='string' && fullFaded.value && !source.holds){
+    holds.value[1][(155*8)*6+5]=16
+    holds.value[0][(155*8)*6+1]=16
+  }
   const hasNotes=(track:Bar[])=>track.some(bar=>bar.some(row=>row.some(f=>f!==null && f>=0)))
   if(!hasNotes(tracks.value[0]) && hasNotes(tracks.value[1]))part.value=1
   sel.value={b:0,s:0,c:0}
@@ -896,7 +917,7 @@ async function play(bar?:number,from=0){
         const boundary=guitar===1
           ? (c===0 && next>0) || (c===8 && patterns.value[b]?.second && !patterns.value[b]?.third) || ((c===4 || c===12) && patterns.value[b]?.third)
           : (kind.value==='excerpt' && slot===48) ||
-            (song.value && tracks.value[0][b]!.some(row=>(row[c]??-1)>=0))
+            (monophonic.value && tracks.value[0][b]!.some(row=>(row[c]??-1)>=0))
         if(rowRest(b,c,guitar) || boundary || (next>0 && next%length===0)){
           for(let s=1;s<=6;s++){
             if(ringing[s-1]!>=slot)continue
@@ -1027,7 +1048,11 @@ article.current{border-color:#744be3;background:#faf7ff}
 .ruler strong{color:#744be3;font-size:15px}
 .string button{position:relative;border:none;border-radius:0;padding:0;background:transparent;height:clamp(28px,4vh,38px)}
 .string button:before{content:'';height:var(--weight);background:#b7b1a8;position:absolute;left:0;right:0;top:50%}
-.string button:nth-of-type(odd){border-left:1px dashed #ded8ca}
+.string button.pulse{border-left:1px solid #c6b9df}
+.ruler span{line-height:18px}
+.ruler span.shade{background:#eee9fa}
+.ruler span.pulse{border-left:1px solid #b5a5d8;color:#5635a2;font-weight:900}
+.grouping{font-weight:650;color:#5635a2;background:#eee9fa;border-radius:9px;padding:4px 8px;white-space:nowrap}
 .string span,.string i{position:relative;display:inline-grid;place-items:center;background:#ffcf61;width:24px;height:24px;border-radius:45% 55% 48% 53%;font:800 14px system-ui;box-shadow:0 2px #453a54}
 .string:nth-child(n+6) span{background:#7ee2bf}
 .string i{opacity:0;background:#eee7ff}
@@ -1116,7 +1141,7 @@ dialog h2{margin:0}
   .strip input{width:55px}
 }
 .preset{background:#413958;color:white;border-color:#746c87;width:104px}
-.fine .string button:nth-of-type(4n+1){border-left:1px solid #bdb1d7}
+
 .fine .line{min-height:34px}
 @media(max-width:1049px){.score.fine{grid-template-columns:1fr}}
 @container(max-width:500px){
